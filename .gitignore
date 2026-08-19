@@ -1,0 +1,13 @@
+.env
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+/dashboard/dashboard
+/dashboard/bin/
+*.exe
+*.test
+.DS_Store
+.idea/
+.vscode/
+*.log

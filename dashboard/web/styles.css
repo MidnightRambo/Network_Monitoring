@@ -1,0 +1,57 @@
+:root { color-scheme: dark; }
+
+.card {
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid #1e293b;
+  border-radius: 0.75rem;
+  padding: 1rem;
+  box-shadow: 0 10px 15px -3px rgba(0,0,0,0.3);
+}
+
+.card-title {
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: #cbd5e1;
+  margin-bottom: 0.75rem;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 9999px;
+  border: 1px solid #334155;
+  background: #0f172a;
+  padding: 0.25rem 0.625rem;
+  color: #cbd5e1;
+  font-size: 0.75rem;
+}
+
+.pill.ok { border-color: #065f46; color: #6ee7b7; }
+.pill.warn { border-color: #92400e; color: #fcd34d; }
+.pill.err { border-color: #991b1b; color: #fca5a5; }
+
+table.data { width: 100%; font-size: 0.875rem; border-collapse: collapse; }
+table.data th { text-align: left; color: #94a3b8; font-weight: 500; padding: 0.5rem 0; border-bottom: 1px solid #1e293b; }
+table.data td { padding: 0.5rem 0; border-bottom: 1px solid rgba(15,23,42,0.8); vertical-align: top; }
+
+.risk-normal { color: #cbd5e1; }
+.risk-elevated { color: #fcd34d; }
+.risk-suspicious { color: #fdba74; }
+.risk-crowdsec { color: #fca5a5; }
+
+.nav-btn {
+  padding: 0.375rem 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid transparent;
+  color: #cbd5e1;
+  background: transparent;
+  cursor: pointer;
+}
+.nav-btn:hover { background: #1e293b; }
+.nav-btn.active { background: #1e293b; border-color: #334155; color: #fff; }
+
+.table-wrap { overflow-x: auto; }
+
+@media (max-width: 640px) {
+  table.data { font-size: 0.75rem; }
+}

@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Security Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen">
+  <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur sticky top-0 z-10">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+      <div>
+        <h1 class="text-lg font-semibold tracking-tight">Homeserver Security Dashboard</h1>
+        <p class="text-xs text-slate-400">Traefik traffic & CrowdSec detection (local only)</p>
+      </div>
+      <nav class="flex flex-wrap gap-2 text-sm" id="nav"></nav>
+    </div>
+    <div class="max-w-7xl mx-auto px-4 pb-2 flex flex-wrap gap-3 text-xs" id="status-bar">
+      <span class="pill" id="status-logs">Logs: …</span>
+      <span class="pill" id="status-cs">CrowdSec LAPI: …</span>
+      <span class="pill" id="status-metrics">CrowdSec Metrics: …</span>
+      <span class="pill" id="status-updated">Updated: …</span>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 py-6">
+    <div class="flex flex-wrap items-center gap-3 mb-6">
+      <label class="text-sm text-slate-400">Range</label>
+      <select id="range-select" class="bg-slate-900 border border-slate-700 rounded px-3 py-1.5 text-sm">
+        <option value="1h">1 hour</option>
+        <option value="24h" selected>24 hours</option>
+        <option value="7d">7 days</option>
+        <option value="30d">30 days</option>
+      </select>
+    </div>
+
+    <section id="view-overview" class="view">
+      <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mb-6" id="kpi-cards"></div>
+      <div class="grid lg:grid-cols-2 gap-6 mb-6">
+        <div class="card"><h2 class="card-title">Requests over time</h2><canvas id="chart-requests" height="120"></canvas></div>
+        <div class="card"><h2 class="card-title">HTTP status breakdown</h2><canvas id="chart-status" height="120"></canvas></div>
+      </div>
+      <div class="grid lg:grid-cols-2 gap-6">
+        <div class="card"><h2 class="card-title">Top suspicious clients</h2><div id="top-suspicious-clients" class="table-wrap"></div></div>
+        <div class="card"><h2 class="card-title">Recent suspicious paths</h2><div id="recent-suspicious-paths" class="table-wrap"></div></div>
+      </div>
+      <div class="card mt-6"><h2 class="card-title">Recent CrowdSec decisions</h2><div id="recent-decisions" class="table-wrap"></div></div>
+    </section>
+
+    <section id="view-traffic" class="view hidden">
+      <div class="card mb-6"><h2 class="card-title">Traffic over time</h2><canvas id="chart-traffic-detail" height="140"></canvas></div>
+      <div class="card mb-6"><h2 class="card-title">Hosts / domains</h2><div id="hosts-table" class="table-wrap"></div></div>
+      <div class="card"><h2 class="card-title">Top error codes</h2><div id="error-codes" class="table-wrap"></div></div>
+    </section>
+
+    <section id="view-clients" class="view hidden">
+      <div class="card"><h2 class="card-title">Client IPs</h2><div id="clients-table" class="table-wrap"></div></div>
+    </section>
+
+    <section id="view-suspicious" class="view hidden">
+      <div class="grid lg:grid-cols-2 gap-6">
+        <div class="card"><h2 class="card-title">High request rate</h2><div id="high-rate-ips" class="table-wrap"></div></div>
+        <div class="card"><h2 class="card-title">High 404 rate</h2><div id="high-404-ips" class="table-wrap"></div></div>
+      </div>
+      <div class="card mt-6"><h2 class="card-title">Suspicious paths</h2><div id="suspicious-paths" class="table-wrap"></div></div>
+      <div class="card mt-6"><h2 class="card-title">Flood / scan indicators</h2><div id="flood-labels" class="table-wrap"></div></div>
+    </section>
+
+    <section id="view-crowdsec" class="view hidden">
+      <div class="grid md:grid-cols-3 gap-3 mb-6" id="cs-kpis"></div>
+      <div class="card mb-6"><h2 class="card-title">Active decisions</h2><p class="text-xs text-slate-400 mb-3" id="enforcement-note"></p><div id="active-decisions" class="table-wrap"></div></div>
+      <div class="card"><h2 class="card-title">Recent decisions</h2><div id="all-decisions" class="table-wrap"></div></div>
+    </section>
+
+    <div id="loading" class="hidden fixed inset-0 bg-slate-950/70 flex items-center justify-center z-20">
+      <div class="animate-pulse text-slate-300">Loading…</div>
+    </div>
+    <div id="empty-state" class="hidden card text-center py-12 text-slate-400">
+      <p class="text-lg mb-2">No traffic data yet</p>
+      <p class="text-sm">Ensure Traefik logs are mounted read-only at <code class="text-emerald-400">/logs</code>.</p>
+    </div>
+    <div id="error-state" class="hidden card border-red-900/50 bg-red-950/20 text-red-200 p-4"></div>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

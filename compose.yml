@@ -12,7 +12,6 @@ services:
       - crowdsec-config:/etc/crowdsec
       - crowdsec-data:/var/lib/crowdsec/data
       - ./crowdsec/acquis.d:/etc/crowdsec/acquis.d:ro
-      - ./crowdsec/config.yaml.local:/etc/crowdsec/config.yaml.local:ro
       - ${TRAEFIK_LOGS_PATH:-/data/coolify/proxy/logs}:/logs:ro
     networks:
       - security-monitoring

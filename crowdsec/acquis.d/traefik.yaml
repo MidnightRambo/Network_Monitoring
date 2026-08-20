@@ -1,0 +1,6 @@
+# Traefik JSON access logs from Coolify proxy (read-only mount at /logs)
+filenames:
+  - /logs/access.log
+  - /logs/access.log.*
+labels:
+  type: traefik

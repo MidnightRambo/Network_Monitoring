@@ -11,7 +11,7 @@ services:
     volumes:
       - crowdsec-config:/etc/crowdsec
       - crowdsec-data:/var/lib/crowdsec/data
-      - ./crowdsec/acquis.yaml:/etc/crowdsec/acquis.d/traefik.yaml:ro
+      - ./crowdsec/acquis.d:/etc/crowdsec/acquis.d:ro
       - ${TRAEFIK_LOGS_PATH:-/data/coolify/proxy/logs}:/logs:ro
     networks:
       - security-monitoring
@@ -36,7 +36,7 @@ services:
     restart: unless-stopped
     depends_on:
       crowdsec:
-        condition: service_healthy
+        condition: service_started
     environment:
       TZ: ${TZ:-Europe/Berlin}
       LAN_BIND_IP: ${LAN_BIND_IP:-192.168.178.125}

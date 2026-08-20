@@ -87,7 +87,7 @@ func (c *HTTPClient) setAPIKey(req *http.Request) {
 
 func (c *HTTPClient) StreamDecisions(ctx context.Context, startup bool) (*StreamResponse, error) {
 	if c.apiKey == "" {
-		return nil, fmt.Errorf("missing CROWDSEC_DASHBOARD_API_KEY (must match BOUNCER_KEY_dashboard in compose)")
+		return nil, fmt.Errorf("missing CROWDSEC_API_KEY (must match BOUNCER_KEY_dashboard in compose)")
 	}
 	url := fmt.Sprintf("%s/v1/decisions/stream?startup=%t", c.baseURL, startup)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -204,7 +204,7 @@ func (c *HTTPClient) FetchMetrics(ctx context.Context) (*MetricsSummary, error) 
 
 func (c *HTTPClient) FetchBouncers(ctx context.Context) ([]BouncerInfo, error) {
 	if c.apiKey == "" {
-		return nil, fmt.Errorf("missing CROWDSEC_DASHBOARD_API_KEY")
+		return nil, fmt.Errorf("missing CROWDSEC_API_KEY")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/watchers", nil)
 	if err != nil {
@@ -229,7 +229,7 @@ func (c *HTTPClient) FetchBouncers(ctx context.Context) ([]BouncerInfo, error) {
 
 func (c *HTTPClient) Health(ctx context.Context) error {
 	if c.apiKey == "" {
-		return fmt.Errorf("missing CROWDSEC_DASHBOARD_API_KEY")
+		return fmt.Errorf("missing CROWDSEC_API_KEY")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/heartbeat", nil)
 	if err != nil {

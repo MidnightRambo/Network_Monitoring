@@ -50,7 +50,7 @@ func NewEngine(cfg *config.Config, store *database.Store, cs crowdsec.Client) *E
 		ipCounters: map[string]*analytics.IPWindowCounter{},
 	}
 	if cs != nil && cfg.CrowdSecAPIKey == "" {
-		errMsg := "missing CROWDSEC_DASHBOARD_API_KEY (set same value as BOUNCER_KEY_dashboard in compose/.env)"
+		errMsg := "missing CROWDSEC_API_KEY (set same value as BOUNCER_KEY_dashboard in compose/.env)"
 		e.csLAPIError = errMsg
 		e.csMetricsError = errMsg
 		log.Printf("crowdsec: %s", errMsg)

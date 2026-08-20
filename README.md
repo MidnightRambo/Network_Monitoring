@@ -68,10 +68,10 @@ Generate a strong API key for the dashboard bouncer:
 openssl rand -hex 32
 ```
 
-Set in `.env`:
+Set in `.env` or Coolify UI:
 
 ```dotenv
-CROWDSEC_DASHBOARD_API_KEY=<your-generated-key>
+CROWDSEC_API_KEY=<your-generated-key>
 ```
 
 Optional auth (recommended on shared LAN):
@@ -116,7 +116,7 @@ labels:
 Bouncer registration via compose:
 
 ```yaml
-BOUNCER_KEY_dashboard: ${CROWDSEC_DASHBOARD_API_KEY}
+BOUNCER_KEY_dashboard: ${CROWDSEC_API_KEY}
 ```
 
 Verify inside container:

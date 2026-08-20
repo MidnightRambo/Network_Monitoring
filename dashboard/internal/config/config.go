@@ -37,7 +37,7 @@ func Load() (*Config, error) {
 		DBPath:                envOr("DB_PATH", "/data/cache.db"),
 		CrowdSecLAPIURL:       strings.TrimRight(envOr("CROWDSEC_LAPI_URL", "http://crowdsec:8080"), "/"),
 		CrowdSecMetricsURL:    envOr("CROWDSEC_METRICS_URL", "http://crowdsec:6060/metrics"),
-		CrowdSecAPIKey:        os.Getenv("CROWDSEC_DASHBOARD_API_KEY"),
+		CrowdSecAPIKey:        os.Getenv("CROWDSEC_API_KEY"),
 		CrowdSecEnforcement:   envOr("CROWDSEC_ENFORCEMENT_MODE", "detection"),
 		AuthEnabled:           authEnabled,
 		AuthUsername:          envOr("DASHBOARD_USERNAME", "admin"),

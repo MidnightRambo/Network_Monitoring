@@ -55,7 +55,7 @@ func TestFetchMetricsEmptyBody(t *testing.T) {
 func TestStreamMissingAPIKey(t *testing.T) {
 	c := crowdsec.NewHTTPClient("http://127.0.0.1:8080", "", "")
 	_, err := c.StreamDecisions(context.Background(), true)
-	if err == nil || !strings.Contains(err.Error(), "CROWDSEC_DASHBOARD_API_KEY") {
+	if err == nil || !strings.Contains(err.Error(), "CROWDSEC_API_KEY") {
 		t.Fatalf("expected key error, got %v", err)
 	}
 }

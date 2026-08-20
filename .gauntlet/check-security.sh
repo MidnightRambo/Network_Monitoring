@@ -6,14 +6,14 @@ cd "$ROOT"
 fail() { echo "FAIL: $1"; exit 1; }
 
 grep -q '^\.env$' .gitignore || fail ".env not in .gitignore"
-grep -q 'CROWDSEC_DASHBOARD_API_KEY=' .env.example || fail ".env.example missing API key placeholder"
+grep -q 'CROWDSEC_API_KEY=' .env.example || fail ".env.example missing API key placeholder"
 
 # No secrets committed
 if git grep -E 'BOUNCER_KEY_dashboard=[a-zA-Z0-9]{8,}' 2>/dev/null; then
   fail "hardcoded bouncer key found"
 fi
 
-CFG=$(LAN_BIND_IP=192.168.178.125 DASHBOARD_PORT=7890 CROWDSEC_DASHBOARD_API_KEY=placeholder docker compose config)
+CFG=$(LAN_BIND_IP=192.168.178.125 DASHBOARD_PORT=7890 CROWDSEC_API_KEY=placeholder docker compose config)
 
 echo "$CFG" | grep -q '192.168.178.125:7890:8080\|host_ip: 192.168.178.125' || fail "dashboard not bound to LAN IP"
 echo "$CFG" | grep -q 'published: "7890"\|192.168.178.125:7890' || fail "dashboard port 7890 missing"

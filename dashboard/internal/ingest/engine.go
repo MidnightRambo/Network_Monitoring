@@ -27,14 +27,21 @@ type Engine struct {
 	ipCounters   map[string]*analytics.IPWindowCounter
 	lastLogEvent time.Time
 	lastCSSync   time.Time
-	csHealthy    bool
-	csMetricsOK  bool
-	logsHealthy  bool
-	startupDone  bool
+
+	csLAPIHealthy    bool
+	csLAPIError      string
+	csLAPILastOK     *time.Time
+	csMetricsHealthy bool
+	csMetricsError   string
+	csMetricsLastOK  *time.Time
+	csMetricsCache   *crowdsec.MetricsSummary
+
+	logsHealthy bool
+	startupDone bool
 }
 
 func NewEngine(cfg *config.Config, store *database.Store, cs crowdsec.Client) *Engine {
-	return &Engine{
+	e := &Engine{
 		cfg:        cfg,
 		store:      store,
 		reader:     logs.NewReader(cfg.LogDir),
@@ -42,6 +49,13 @@ func NewEngine(cfg *config.Config, store *database.Store, cs crowdsec.Client) *E
 		csClient:   cs,
 		ipCounters: map[string]*analytics.IPWindowCounter{},
 	}
+	if cs != nil && cfg.CrowdSecAPIKey == "" {
+		errMsg := "missing CROWDSEC_DASHBOARD_API_KEY (set same value as BOUNCER_KEY_dashboard in compose/.env)"
+		e.csLAPIError = errMsg
+		e.csMetricsError = errMsg
+		log.Printf("crowdsec: %s", errMsg)
+	}
+	return e
 }
 
 func (e *Engine) Run(ctx context.Context) {
@@ -51,6 +65,7 @@ func (e *Engine) Run(ctx context.Context) {
 	defer csTicker.Stop()
 
 	e.ProcessOnce(ctx)
+	e.syncCrowdSec(ctx)
 
 	for {
 		select {
@@ -151,6 +166,12 @@ func (e *Engine) handleEntry(entry *logs.Entry) error {
 	suspicious := e.heuristics.IsSuspiciousPath(entry.RequestPath)
 	statusClass := logs.StatusClass(entry.DownstreamStatus)
 
+	var durationMS *int64
+	if entry.DurationMicros > 0 {
+		ms := entry.DurationMicros / 1000
+		durationMS = &ms
+	}
+
 	ev := database.RequestEvent{
 		TS:          entry.StartUTC,
 		ClientIP:    entry.ClientHost,
@@ -160,6 +181,7 @@ func (e *Engine) handleEntry(entry *logs.Entry) error {
 		Status:      entry.DownstreamStatus,
 		StatusClass: statusClass,
 		Suspicious:  suspicious,
+		DurationMS:  durationMS,
 	}
 	if err := e.store.InsertRequestEvent(ev); err != nil {
 		return err
@@ -194,51 +216,89 @@ func (e *Engine) syncCrowdSec(ctx context.Context) {
 	if e.csClient == nil {
 		return
 	}
+
 	startup := false
 	e.mu.RLock()
 	startup = !e.startupDone
 	e.mu.RUnlock()
 
 	stream, err := e.csClient.StreamDecisions(ctx, startup)
+	now := time.Now().UTC()
 	if err != nil {
 		e.mu.Lock()
-		e.csHealthy = false
+		e.csLAPIHealthy = false
+		e.csLAPIError = err.Error()
+		e.mu.Unlock()
+	} else {
+		if err := crowdsec.SyncDecisions(e.store, stream, now); err != nil {
+			log.Printf("sync decisions: %v", err)
+		}
+		e.mu.Lock()
+		e.csLAPIHealthy = true
+		e.csLAPIError = ""
+		e.csLAPILastOK = &now
+		e.lastCSSync = now
+		e.startupDone = true
+		e.mu.Unlock()
+	}
+
+	metrics, err := e.csClient.FetchMetrics(ctx)
+	if err != nil {
+		e.mu.Lock()
+		e.csMetricsHealthy = false
+		e.csMetricsError = err.Error()
 		e.mu.Unlock()
 		return
 	}
-	now := time.Now().UTC()
-	if err := crowdsec.SyncDecisions(e.store, stream, now); err != nil {
-		log.Printf("sync decisions: %v", err)
-	}
 	e.mu.Lock()
-	e.csHealthy = true
-	e.lastCSSync = now
-	e.startupDone = true
+	e.csMetricsHealthy = true
+	e.csMetricsError = ""
+	e.csMetricsLastOK = &now
+	e.csMetricsCache = metrics
 	e.mu.Unlock()
-
-	if _, err := e.csClient.FetchMetrics(ctx); err == nil {
-		e.mu.Lock()
-		e.csMetricsOK = true
-		e.mu.Unlock()
-	} else {
-		e.mu.Lock()
-		e.csMetricsOK = false
-		e.mu.Unlock()
-	}
 }
 
 type Status struct {
-	LogsHealthy   bool      `json:"logs_healthy"`
-	CrowdSecLAPI  bool      `json:"crowdsec_lapi_healthy"`
-	CrowdSecMetrics bool    `json:"crowdsec_metrics_healthy"`
-	LastLogEvent  *time.Time `json:"last_log_event"`
-	LastCSSync    *time.Time `json:"last_decision_sync"`
-	Enforcement   string    `json:"enforcement"`
+	LogsHealthy            bool       `json:"logs_healthy"`
+	CrowdSecLAPI           bool       `json:"crowdsec_lapi_healthy"`
+	CrowdSecLAPIError      *string    `json:"crowdsec_lapi_error"`
+	CrowdSecLAPILastOK     *time.Time `json:"crowdsec_lapi_last_ok"`
+	CrowdSecMetrics        bool       `json:"crowdsec_metrics_healthy"`
+	CrowdSecMetricsError   *string    `json:"crowdsec_metrics_error"`
+	CrowdSecMetricsLastOK  *time.Time `json:"crowdsec_metrics_last_ok"`
+	CrowdSecVersion        *string    `json:"crowdsec_version"`
+	CrowdSecParsedLines    *float64   `json:"crowdsec_parsed_lines"`
+	CrowdSecUnparsedLines  *float64   `json:"crowdsec_unparsed_lines"`
+	CrowdSecAcquisition    *float64   `json:"crowdsec_acquisition_lines"`
+	CrowdSecActiveAlerts   *float64   `json:"crowdsec_active_alerts"`
+	CrowdSecActiveDecisions *float64  `json:"crowdsec_active_decisions"`
+	CrowdSecBouncers       []crowdsec.BouncerInfo `json:"crowdsec_bouncers,omitempty"`
+	CrowdSecLAPIURL        string     `json:"crowdsec_lapi_url,omitempty"`
+	CrowdSecMetricsURL     string     `json:"crowdsec_metrics_url,omitempty"`
+	Enforcement            string     `json:"enforcement"`
+	EnforcementNote        string     `json:"enforcement_note"`
+	LastLogEvent           *time.Time `json:"last_log_event"`
+	LastCSSync             *time.Time `json:"last_decision_sync"`
+}
+
+func strPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func floatPtr(v float64) *float64 {
+	if v == 0 {
+		return nil
+	}
+	return &v
 }
 
 func (e *Engine) Status() Status {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
+
 	var lastLog, lastCS *time.Time
 	if !e.lastLogEvent.IsZero() {
 		t := e.lastLogEvent
@@ -248,16 +308,50 @@ func (e *Engine) Status() Status {
 		t := e.lastCSSync
 		lastCS = &t
 	}
-	return Status{
-		LogsHealthy:     e.logsHealthy,
-		CrowdSecLAPI:    e.csHealthy,
-		CrowdSecMetrics: e.csMetricsOK,
-		LastLogEvent:    lastLog,
-		LastCSSync:      lastCS,
-		Enforcement:     analytics.FormatEnforcementLabel(e.cfg.CrowdSecEnforcement),
+
+	st := Status{
+		LogsHealthy:           e.logsHealthy,
+		CrowdSecLAPI:          e.csLAPIHealthy,
+		CrowdSecLAPIError:     strPtr(e.csLAPIError),
+		CrowdSecLAPILastOK:    e.csLAPILastOK,
+		CrowdSecMetrics:       e.csMetricsHealthy,
+		CrowdSecMetricsError:  strPtr(e.csMetricsError),
+		CrowdSecMetricsLastOK: e.csMetricsLastOK,
+		Enforcement:           analytics.FormatEnforcementLabel(e.cfg.CrowdSecEnforcement),
+		EnforcementNote:       "No remediation component is active. CrowdSec detects threats but does not block traffic. See README Phase 2 for enforcement setup.",
+		LastLogEvent:          lastLog,
+		LastCSSync:            lastCS,
 	}
+
+	if e.csClient != nil {
+		st.CrowdSecLAPIURL = e.csClient.LAPIURL()
+		st.CrowdSecMetricsURL = e.csClient.MetricsURL()
+	}
+
+	if e.csMetricsCache != nil {
+		m := e.csMetricsCache
+		if m.Version != "" {
+			st.CrowdSecVersion = &m.Version
+		}
+		st.CrowdSecParsedLines = floatPtr(m.ParsedLines)
+		st.CrowdSecUnparsedLines = floatPtr(m.UnparsedLines)
+		st.CrowdSecAcquisition = floatPtr(m.AcquisitionLines)
+		st.CrowdSecActiveAlerts = floatPtr(m.ActiveAlerts)
+		st.CrowdSecActiveDecisions = floatPtr(m.ActiveDecisions)
+		if len(m.Bouncers) > 0 {
+			st.CrowdSecBouncers = m.Bouncers
+		}
+	}
+
+	return st
 }
 
 func (e *Engine) Rebuild(ctx context.Context) error {
 	return analytics.NewService(e.store, e.heuristics).EnsureAggregates(ctx)
+}
+
+func (e *Engine) CrowdSecMetrics() *crowdsec.MetricsSummary {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.csMetricsCache
 }

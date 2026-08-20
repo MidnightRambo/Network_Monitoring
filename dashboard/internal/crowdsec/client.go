@@ -29,17 +29,35 @@ type StreamResponse struct {
 	Deleted []Decision `json:"deleted"`
 }
 
+type BouncerInfo struct {
+	Name             string `json:"name"`
+	Revoked          bool   `json:"revoked_at"`
+	LastPull         string `json:"last_pull"`
+	Type             string `json:"type"`
+	Version          string `json:"version"`
+	AuthType         string `json:"auth_type"`
+	AutoRegister     bool   `json:"auto_register"`
+	CustomNamePrefix string `json:"custom_name_prefix"`
+}
+
 type MetricsSummary struct {
-	ParsedLines   float64
-	UnparsedLines float64
-	ActiveAlerts  float64
-	Raw           map[string]float64
+	ParsedLines       float64            `json:"parsed_lines"`
+	UnparsedLines     float64            `json:"unparsed_lines"`
+	AcquisitionLines  float64            `json:"acquisition_lines"`
+	ActiveAlerts      float64            `json:"active_alerts"`
+	ActiveDecisions   float64            `json:"active_decisions"`
+	Version           string             `json:"version,omitempty"`
+	Bouncers          []BouncerInfo      `json:"bouncers,omitempty"`
+	Raw               map[string]float64 `json:"raw,omitempty"`
 }
 
 type Client interface {
 	StreamDecisions(ctx context.Context, startup bool) (*StreamResponse, error)
 	FetchMetrics(ctx context.Context) (*MetricsSummary, error)
+	FetchBouncers(ctx context.Context) ([]BouncerInfo, error)
 	Health(ctx context.Context) error
+	LAPIURL() string
+	MetricsURL() string
 }
 
 type HTTPClient struct {
@@ -53,24 +71,34 @@ func NewHTTPClient(lapiURL, metricsURL, apiKey string) *HTTPClient {
 	return &HTTPClient{
 		baseURL:    strings.TrimRight(lapiURL, "/"),
 		metricsURL: metricsURL,
-		apiKey:     apiKey,
+		apiKey:     strings.TrimSpace(apiKey),
 		http:       &http.Client{Timeout: 15 * time.Second},
 	}
 }
 
+func (c *HTTPClient) LAPIURL() string  { return c.baseURL }
+func (c *HTTPClient) MetricsURL() string { return c.metricsURL }
+
+func (c *HTTPClient) setAPIKey(req *http.Request) {
+	if c.apiKey != "" {
+		req.Header.Set("X-Api-Key", c.apiKey)
+	}
+}
+
 func (c *HTTPClient) StreamDecisions(ctx context.Context, startup bool) (*StreamResponse, error) {
+	if c.apiKey == "" {
+		return nil, fmt.Errorf("missing CROWDSEC_DASHBOARD_API_KEY (must match BOUNCER_KEY_dashboard in compose)")
+	}
 	url := fmt.Sprintf("%s/v1/decisions/stream?startup=%t", c.baseURL, startup)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
-	if c.apiKey != "" {
-		req.Header.Set("X-Api-Key", c.apiKey)
-	}
+	c.setAPIKey(req)
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("connection refused: %s: %w", url, err)
 	}
 	defer resp.Body.Close()
 
@@ -81,12 +109,23 @@ func (c *HTTPClient) StreamDecisions(ctx context.Context, startup bool) (*Stream
 
 	var out StreamResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("decode stream response: %w", err)
 	}
 	return &out, nil
 }
 
-var metricLine = regexp.MustCompile(`^([a-zA-Z0-9_:]+)(?:\{[^}]*\})?\s+([0-9.eE+-]+)$`)
+var metricLine = regexp.MustCompile(`^([a-zA-Z0-9_:]+)(\{[^}]*\})?\s+([0-9.eE+-]+)$`)
+var labelValue = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)="([^"]*)"`)
+
+func parseMetricLabels(labelStr string) map[string]string {
+	out := map[string]string{}
+	for _, m := range labelValue.FindAllStringSubmatch(labelStr, -1) {
+		if len(m) == 3 {
+			out[m[1]] = m[2]
+		}
+	}
+	return out
+}
 
 func (c *HTTPClient) FetchMetrics(ctx context.Context) (*MetricsSummary, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.metricsURL, nil)
@@ -95,54 +134,111 @@ func (c *HTTPClient) FetchMetrics(ctx context.Context) (*MetricsSummary, error) 
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("connection refused: %s: %w", c.metricsURL, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		return nil, fmt.Errorf("crowdsec metrics: %s", resp.Status)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, err
 	}
+	if len(strings.TrimSpace(string(body))) == 0 {
+		return nil, fmt.Errorf("empty metrics response from %s", c.metricsURL)
+	}
 
 	summary := &MetricsSummary{Raw: map[string]float64{}}
+	parsedAny := false
 	for _, line := range strings.Split(string(body), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		m := metricLine.FindStringSubmatch(line)
-		if len(m) != 3 {
+		if len(m) != 4 {
 			continue
 		}
-		v, _ := strconv.ParseFloat(m[2], 64)
-		summary.Raw[m[1]] += v
-		if strings.Contains(m[1], "parsed") && strings.Contains(m[1], "lines") {
+		parsedAny = true
+		name, labels, valStr := m[1], m[2], m[3]
+		v, _ := strconv.ParseFloat(valStr, 64)
+		summary.Raw[name] += v
+
+		switch {
+		case name == "cs_info" || name == "crowdsec_info":
+			if labels != "" {
+				for k, lv := range parseMetricLabels(labels) {
+					if k == "version" {
+						summary.Version = lv
+					}
+				}
+			}
+		case strings.HasSuffix(name, "_hits_total") && strings.Contains(name, "source"):
+			summary.AcquisitionLines += v
+		case name == "cs_filesource_hits_total", name == "cs_lokisource_hits_total",
+			name == "cs_journalctlsource_hits_total", name == "cs_syslogsource_hits_total":
+			summary.AcquisitionLines += v
+		case strings.Contains(name, "parser") && strings.Contains(name, "hits_ok"):
 			summary.ParsedLines += v
-		}
-		if strings.Contains(m[1], "unparsed") {
+		case strings.Contains(name, "parser") && (strings.Contains(name, "hits_ko") || strings.Contains(name, "hits_nok")):
 			summary.UnparsedLines += v
-		}
-		if strings.Contains(m[1], "alerts") {
+		case strings.Contains(name, "node_hits_ok"):
+			summary.ParsedLines += v
+		case strings.Contains(name, "node_hits_ko"):
+			summary.UnparsedLines += v
+		case strings.Contains(name, "alerts") && strings.Contains(name, "active"):
 			summary.ActiveAlerts += v
+		case strings.Contains(name, "decisions") && strings.Contains(name, "active"):
+			summary.ActiveDecisions += v
 		}
 	}
+	if !parsedAny {
+		return nil, fmt.Errorf("parse error: no prometheus metrics found at %s", c.metricsURL)
+	}
+
+	bouncers, _ := c.FetchBouncers(ctx)
+	summary.Bouncers = bouncers
 	return summary, nil
 }
 
+func (c *HTTPClient) FetchBouncers(ctx context.Context) ([]BouncerInfo, error) {
+	if c.apiKey == "" {
+		return nil, fmt.Errorf("missing CROWDSEC_DASHBOARD_API_KEY")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/watchers", nil)
+	if err != nil {
+		return nil, err
+	}
+	c.setAPIKey(req)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("bouncers: %s", resp.Status)
+	}
+	var out []BouncerInfo
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		// Some versions expose bouncers differently; degrade gracefully.
+		return nil, nil
+	}
+	return out, nil
+}
+
 func (c *HTTPClient) Health(ctx context.Context) error {
+	if c.apiKey == "" {
+		return fmt.Errorf("missing CROWDSEC_DASHBOARD_API_KEY")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/heartbeat", nil)
 	if err != nil {
 		return err
 	}
-	if c.apiKey != "" {
-		req.Header.Set("X-Api-Key", c.apiKey)
-	}
+	c.setAPIKey(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("connection refused: %s: %w", c.baseURL, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
@@ -212,9 +308,12 @@ func SyncDecisions(store *database.Store, stream *StreamResponse, now time.Time)
 }
 
 type MockClient struct {
-	StreamFn   func(ctx context.Context, startup bool) (*StreamResponse, error)
-	MetricsFn  func(ctx context.Context) (*MetricsSummary, error)
-	HealthFn   func(ctx context.Context) error
+	StreamFn    func(ctx context.Context, startup bool) (*StreamResponse, error)
+	MetricsFn   func(ctx context.Context) (*MetricsSummary, error)
+	HealthFn    func(ctx context.Context) error
+	BouncersFn  func(ctx context.Context) ([]BouncerInfo, error)
+	LAPIURLVal  string
+	MetricsURLVal string
 }
 
 func (m *MockClient) StreamDecisions(ctx context.Context, startup bool) (*StreamResponse, error) {
@@ -231,9 +330,30 @@ func (m *MockClient) FetchMetrics(ctx context.Context) (*MetricsSummary, error) 
 	return &MetricsSummary{}, nil
 }
 
+func (m *MockClient) FetchBouncers(ctx context.Context) ([]BouncerInfo, error) {
+	if m.BouncersFn != nil {
+		return m.BouncersFn(ctx)
+	}
+	return nil, nil
+}
+
 func (m *MockClient) Health(ctx context.Context) error {
 	if m.HealthFn != nil {
 		return m.HealthFn(ctx)
 	}
 	return nil
+}
+
+func (m *MockClient) LAPIURL() string {
+	if m.LAPIURLVal != "" {
+		return m.LAPIURLVal
+	}
+	return "http://crowdsec:8080"
+}
+
+func (m *MockClient) MetricsURL() string {
+	if m.MetricsURLVal != "" {
+		return m.MetricsURLVal
+	}
+	return "http://crowdsec:6060/metrics"
 }

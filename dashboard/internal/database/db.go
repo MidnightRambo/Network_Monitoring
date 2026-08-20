@@ -131,7 +131,40 @@ CREATE TABLE IF NOT EXISTS meta (
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
+	return s.ensureColumns()
+}
+
+func (s *Store) ensureColumns() error {
+	cols, err := s.tableColumns("request_events")
+	if err != nil {
+		return err
+	}
+	if _, ok := cols["duration_ms"]; !ok {
+		if _, err := s.db.Exec(`ALTER TABLE request_events ADD COLUMN duration_ms INTEGER`); err != nil {
+			return fmt.Errorf("add duration_ms: %w", err)
+		}
+	}
 	return nil
+}
+
+func (s *Store) tableColumns(table string) (map[string]bool, error) {
+	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return nil, err
+		}
+		out[name] = true
+	}
+	return out, rows.Err()
 }
 
 type FileStateRow struct {
@@ -172,14 +205,16 @@ ON CONFLICT(path) DO UPDATE SET inode=excluded.inode, size=excluded.size, offset
 }
 
 type RequestEvent struct {
-	TS           time.Time
-	ClientIP     string
-	Host         string
-	Path         string
-	Method       string
-	Status       int
-	StatusClass  string
-	Suspicious   bool
+	ID          int64
+	TS          time.Time
+	ClientIP    string
+	Host        string
+	Path        string
+	Method      string
+	Status      int
+	StatusClass string
+	Suspicious  bool
+	DurationMS  *int64
 }
 
 func (s *Store) InsertRequestEvent(ev RequestEvent) error {
@@ -188,9 +223,9 @@ func (s *Store) InsertRequestEvent(ev RequestEvent) error {
 		susp = 1
 	}
 	_, err := s.db.Exec(`
-INSERT INTO request_events(ts, client_ip, host, path, method, status, status_class, suspicious)
-VALUES(?,?,?,?,?,?,?,?)
-`, ev.TS.Unix(), ev.ClientIP, ev.Host, ev.Path, ev.Method, ev.Status, ev.StatusClass, susp)
+INSERT INTO request_events(ts, client_ip, host, path, method, status, status_class, suspicious, duration_ms)
+VALUES(?,?,?,?,?,?,?,?,?)
+`, ev.TS.Unix(), ev.ClientIP, ev.Host, ev.Path, ev.Method, ev.Status, ev.StatusClass, susp, ev.DurationMS)
 	return err
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -16,12 +17,12 @@ import (
 )
 
 type Server struct {
-	cfg     *config.Config
-	store   *database.Store
+	cfg       *config.Config
+	store     *database.Store
 	analytics *analytics.Service
-	engine  *ingest.Engine
-	cs      crowdsec.Client
-	mux     *http.ServeMux
+	engine    *ingest.Engine
+	cs        crowdsec.Client
+	mux       *http.ServeMux
 }
 
 func NewServer(cfg *config.Config, store *database.Store, engine *ingest.Engine, cs crowdsec.Client, webRoot fs.FS) *Server {
@@ -49,7 +50,11 @@ func (s *Server) routes(webRoot fs.FS) {
 	s.mux.HandleFunc("/api/clients", s.handleClients)
 	s.mux.HandleFunc("/api/clients/", s.handleClientDetail)
 	s.mux.HandleFunc("/api/suspicious", s.handleSuspicious)
-	s.mux.HandleFunc("/api/hosts", s.handleHosts)
+	s.mux.HandleFunc("/api/hosts", s.handleHostsList)
+	s.mux.HandleFunc("/api/hosts/", s.handleHostDetail)
+	s.mux.HandleFunc("/api/paths/", s.handlePathDetail)
+	s.mux.HandleFunc("/api/requests", s.handleRequests)
+	s.mux.HandleFunc("/api/status-codes", s.handleStatusCodes)
 	s.mux.HandleFunc("/api/crowdsec/decisions", s.handleDecisions)
 	s.mux.HandleFunc("/api/crowdsec/metrics", s.handleCSMetrics)
 
@@ -181,7 +186,7 @@ func (s *Server) handleSuspicious(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, sum)
 }
 
-func (s *Server) handleHosts(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleHostsList(w http.ResponseWriter, r *http.Request) {
 	tr := s.rangeFromRequest(r)
 	host := r.URL.Query().Get("host")
 	rows, err := s.analytics.Hosts(r.Context(), tr, host)
@@ -190,6 +195,59 @@ func (s *Server) handleHosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeJSON(w, rows)
+}
+
+func (s *Server) handleHostDetail(w http.ResponseWriter, r *http.Request) {
+	host := strings.TrimPrefix(r.URL.Path, "/api/hosts/")
+	if host == "" {
+		http.Error(w, "missing host", http.StatusBadRequest)
+		return
+	}
+	host, _ = url.PathUnescape(host)
+	tr := s.rangeFromRequest(r)
+	detail, err := s.analytics.HostDetail(r.Context(), host, tr)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.writeJSON(w, detail)
+}
+
+func (s *Server) handlePathDetail(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/api/paths/")
+	if path == "" {
+		http.Error(w, "missing path", http.StatusBadRequest)
+		return
+	}
+	path, _ = url.PathUnescape(path)
+	tr := s.rangeFromRequest(r)
+	detail, err := s.analytics.PathDetail(r.Context(), path, tr)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.writeJSON(w, detail)
+}
+
+func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
+	tr := s.rangeFromRequest(r)
+	f := analytics.ParseRequestFilter(r, tr)
+	resp, err := s.analytics.ListRequests(r.Context(), f)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.writeJSON(w, resp)
+}
+
+func (s *Server) handleStatusCodes(w http.ResponseWriter, r *http.Request) {
+	tr := s.rangeFromRequest(r)
+	codes, err := s.analytics.StatusCodes(r.Context(), tr)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.writeJSON(w, map[string]any{"codes": codes})
 }
 
 func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
@@ -202,18 +260,28 @@ func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, map[string]any{
 		"decisions":   rows,
 		"enforcement": analytics.FormatEnforcementLabel(s.cfg.CrowdSecEnforcement),
-		"note":        "CrowdSec decisions indicate detection; requests are not blocked unless enforcement is active.",
+		"note":        "No remediation component is active. CrowdSec detects threats but does not block traffic. See README Phase 2 for enforcement setup.",
 	})
 }
 
 func (s *Server) handleCSMetrics(w http.ResponseWriter, r *http.Request) {
+	cached := s.engine.CrowdSecMetrics()
+	if cached != nil {
+		s.writeJSON(w, cached)
+		return
+	}
 	if s.cs == nil {
 		http.Error(w, "crowdsec client unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	m, err := s.cs.FetchMetrics(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		status := s.engine.Status()
+		s.writeJSON(w, map[string]any{
+			"error":                 err.Error(),
+			"crowdsec_metrics_healthy": status.CrowdSecMetrics,
+			"crowdsec_metrics_error":   status.CrowdSecMetricsError,
+		})
 		return
 	}
 	s.writeJSON(w, m)

@@ -130,63 +130,24 @@ GROUP BY (ts / ?) ORDER BY 1
 }
 
 type ClientRow struct {
-	IP              string  `json:"ip"`
-	Requests        int     `json:"requests"`
-	Success2xx      int     `json:"success_2xx"`
-	Count4xx        int     `json:"count_4xx"`
-	Count404        int     `json:"count_404"`
-	Count5xx        int     `json:"count_5xx"`
-	UniquePaths     int     `json:"unique_paths"`
-	FirstSeen       time.Time `json:"first_seen"`
-	LastSeen        time.Time `json:"last_seen"`
-	PeakRPM         float64 `json:"peak_rpm"`
-	Risk            string  `json:"risk"`
-	CrowdSecStatus  string  `json:"crowdsec_status"`
+	IP              string       `json:"ip"`
+	Requests        int          `json:"requests"`
+	Success2xx      int          `json:"success_2xx"`
+	Count4xx        int          `json:"count_4xx"`
+	Count404        int          `json:"count_404"`
+	Count5xx        int          `json:"count_5xx"`
+	UniquePaths     int          `json:"unique_paths"`
+	FirstSeen       time.Time    `json:"first_seen"`
+	LastSeen        time.Time    `json:"last_seen"`
+	PeakRPM         float64      `json:"peak_rpm"`
+	Risk            string       `json:"risk"`
+	RiskScore       int          `json:"risk_score,omitempty"`
+	RiskReasons     []RiskReason `json:"risk_reasons,omitempty"`
+	CrowdSecStatus  string       `json:"crowdsec_status"`
 }
 
 func (s *Service) TopClients(ctx context.Context, tr TimeRange, limit int) ([]ClientRow, error) {
-	from, to := tr.From.Unix(), tr.To.Unix()
-	rows, err := s.db.DB().QueryContext(ctx, `
-SELECT client_ip,
-  COUNT(*) as reqs,
-  SUM(CASE WHEN status_class='2xx' THEN 1 ELSE 0 END),
-  SUM(CASE WHEN status_class='4xx' THEN 1 ELSE 0 END),
-  SUM(CASE WHEN status=404 THEN 1 ELSE 0 END),
-  SUM(CASE WHEN status_class='5xx' THEN 1 ELSE 0 END),
-  COUNT(DISTINCT path),
-  MIN(ts), MAX(ts)
-FROM request_events WHERE ts >= ? AND ts <= ?
-GROUP BY client_ip ORDER BY reqs DESC LIMIT ?
-`, from, to, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []ClientRow
-	for rows.Next() {
-		var r ClientRow
-		var first, last int64
-		if err := rows.Scan(&r.IP, &r.Requests, &r.Success2xx, &r.Count4xx, &r.Count404, &r.Count5xx, &r.UniquePaths, &first, &last); err != nil {
-			return nil, err
-		}
-		r.FirstSeen = time.Unix(first, 0).UTC()
-		r.LastSeen = time.Unix(last, 0).UTC()
-
-		_ = s.db.DB().QueryRowContext(ctx, `SELECT peak_rpm FROM ip_stats WHERE client_ip = ?`, r.IP).Scan(&r.PeakRPM)
-
-		var csActive int
-		_ = s.db.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM crowdsec_decisions WHERE active=1 AND value LIKE ?`, r.IP+"%").Scan(&csActive)
-		hasCS := csActive > 0
-		if hasCS {
-			r.CrowdSecStatus = "CrowdSec decision"
-		} else {
-			r.CrowdSecStatus = "none"
-		}
-		r.Risk = string(ComputeRisk(r.Requests, r.Count404, r.Count4xx, r.Count5xx, r.PeakRPM, s.heuristics.FloodRequestsPerMin, s.heuristics.High404Threshold, hasCS, false))
-		out = append(out, r)
-	}
-	return out, nil
+	return s.TopClientsWithRisk(ctx, tr, limit)
 }
 
 type PathRow struct {
@@ -336,56 +297,12 @@ func (s *Service) Decisions(ctx context.Context, activeOnly bool) ([]database.De
 }
 
 func (s *Service) ClientDetail(ctx context.Context, ip string, tr TimeRange) (map[string]any, error) {
-	from, to := tr.From.Unix(), tr.To.Unix()
-	result := map[string]any{"ip": ip}
-
-	var total int
-	_ = s.db.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM request_events WHERE client_ip=? AND ts>=? AND ts<=?`, ip, from, to).Scan(&total)
-	result["total_requests"] = total
-
-	rows, _ := s.db.DB().QueryContext(ctx, `
-SELECT path, COUNT(*) FROM request_events WHERE client_ip=? AND ts>=? AND ts<=? GROUP BY path ORDER BY COUNT(*) DESC LIMIT 20
-`, ip, from, to)
-	var paths []map[string]any
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var p string
-			var n int
-			if rows.Scan(&p, &n) == nil {
-				paths = append(paths, map[string]any{"path": p, "requests": n})
-			}
-		}
-	}
-	result["top_paths"] = paths
-
-	ts, _ := s.RequestsOverTime(ctx, tr)
-	result["requests_over_time"] = ts
-
-	decisions, _ := s.Decisions(ctx, false)
-	var ipDecisions []database.DecisionRow
-	for _, d := range decisions {
-		if stringsContainsIP(d.Value, ip) {
-			ipDecisions = append(ipDecisions, d)
-		}
-	}
-	result["crowdsec_decisions"] = ipDecisions
-
-	return result, nil
+	return s.ClientDetailEnhanced(ctx, ip, tr)
 }
 
 func stringsContainsIP(value, ip string) bool {
 	value = strings.TrimSuffix(value, "/32")
 	return value == ip || strings.HasPrefix(value, ip+"/")
-}
-
-func FormatEnforcementLabel(mode string) string {
-	switch mode {
-	case "active":
-		return "CrowdSec Enforcement: Active"
-	default:
-		return "CrowdSec Enforcement: Detection only"
-	}
 }
 
 func (s *Service) LastLogEvent(ctx context.Context) (*time.Time, error) {

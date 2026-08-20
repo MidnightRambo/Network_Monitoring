@@ -18,9 +18,9 @@
       <nav class="flex flex-wrap gap-2 text-sm" id="nav"></nav>
     </div>
     <div class="max-w-7xl mx-auto px-4 pb-2 flex flex-wrap gap-3 text-xs" id="status-bar">
-      <span class="pill" id="status-logs">Logs: …</span>
-      <span class="pill" id="status-cs">CrowdSec LAPI: …</span>
-      <span class="pill" id="status-metrics">CrowdSec Metrics: …</span>
+      <button type="button" class="pill" id="status-logs" data-status-key="logs">Logs: …</button>
+      <button type="button" class="pill" id="status-cs" data-status-key="lapi">CrowdSec LAPI: …</button>
+      <button type="button" class="pill" id="status-metrics" data-status-key="metrics">CrowdSec Metrics: …</button>
       <span class="pill" id="status-updated">Updated: …</span>
     </div>
   </header>
@@ -42,6 +42,7 @@
         <div class="card"><h2 class="card-title">Requests over time</h2><canvas id="chart-requests" height="120"></canvas></div>
         <div class="card"><h2 class="card-title">HTTP status breakdown</h2><canvas id="chart-status" height="120"></canvas></div>
       </div>
+      <div class="card mb-6"><h2 class="card-title">Status code distribution</h2><div id="status-code-table" class="table-wrap"></div></div>
       <div class="grid lg:grid-cols-2 gap-6">
         <div class="card"><h2 class="card-title">Top suspicious clients</h2><div id="top-suspicious-clients" class="table-wrap"></div></div>
         <div class="card"><h2 class="card-title">Recent suspicious paths</h2><div id="recent-suspicious-paths" class="table-wrap"></div></div>
@@ -55,8 +56,49 @@
       <div class="card"><h2 class="card-title">Top error codes</h2><div id="error-codes" class="table-wrap"></div></div>
     </section>
 
+    <section id="view-requests" class="view hidden">
+      <div class="card mb-4">
+        <h2 class="card-title">Request Explorer</h2>
+        <form id="request-filters" class="grid md:grid-cols-4 gap-3 text-sm">
+          <label>IP <input name="ip" class="filter-input" placeholder="1.2.3.4"></label>
+          <label>Host <input name="host" class="filter-input" placeholder="example.com"></label>
+          <label>Method <input name="method" class="filter-input" placeholder="GET"></label>
+          <label>Path prefix <input name="path" class="filter-input" placeholder="/api"></label>
+          <label>Status <input name="status" class="filter-input" placeholder="404"></label>
+          <label>Status class
+            <select name="status_class" class="filter-input">
+              <option value="">Any</option>
+              <option value="2xx">2xx</option>
+              <option value="3xx">3xx</option>
+              <option value="4xx">4xx</option>
+              <option value="5xx">5xx</option>
+            </select>
+          </label>
+          <label>Search <input name="search" class="filter-input" placeholder="term"></label>
+          <label class="flex items-center gap-2 mt-6"><input type="checkbox" name="suspicious"> Suspicious only</label>
+        </form>
+        <div class="flex gap-2 mt-3">
+          <button type="button" id="request-search-btn" class="btn">Apply filters</button>
+          <button type="button" id="request-clear-btn" class="btn btn-muted">Clear</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="flex justify-between items-center mb-3 text-sm text-slate-400">
+          <span id="request-summary">—</span>
+          <div class="flex gap-2">
+            <button type="button" id="request-prev" class="btn btn-muted">Prev</button>
+            <button type="button" id="request-next" class="btn btn-muted">Next</button>
+          </div>
+        </div>
+        <div id="requests-table" class="table-wrap"></div>
+      </div>
+    </section>
+
     <section id="view-clients" class="view hidden">
-      <div class="card"><h2 class="card-title">Client IPs</h2><div id="clients-table" class="table-wrap"></div></div>
+      <div class="grid lg:grid-cols-3 gap-6">
+        <div class="card lg:col-span-2"><h2 class="card-title">Client IPs</h2><div id="clients-table" class="table-wrap"></div></div>
+        <div class="card hidden" id="client-detail-panel"><h2 class="card-title">IP detail</h2><div id="client-detail"></div></div>
+      </div>
     </section>
 
     <section id="view-suspicious" class="view hidden">
@@ -69,7 +111,9 @@
     </section>
 
     <section id="view-crowdsec" class="view hidden">
-      <div class="grid md:grid-cols-3 gap-3 mb-6" id="cs-kpis"></div>
+      <div class="grid md:grid-cols-4 gap-3 mb-6" id="cs-kpis"></div>
+      <div class="card mb-6"><h2 class="card-title">Acquisition & parsing</h2><div id="cs-acquisition" class="text-sm text-slate-300"></div></div>
+      <div class="card mb-6"><h2 class="card-title">Active bouncers</h2><div id="cs-bouncers" class="table-wrap"></div></div>
       <div class="card mb-6"><h2 class="card-title">Active decisions</h2><p class="text-xs text-slate-400 mb-3" id="enforcement-note"></p><div id="active-decisions" class="table-wrap"></div></div>
       <div class="card"><h2 class="card-title">Recent decisions</h2><div id="all-decisions" class="table-wrap"></div></div>
     </section>
@@ -83,6 +127,17 @@
     </div>
     <div id="error-state" class="hidden card border-red-900/50 bg-red-950/20 text-red-200 p-4"></div>
   </main>
+
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal card" role="dialog" aria-modal="true">
+      <div class="flex justify-between items-start gap-4 mb-3">
+        <h3 class="text-base font-semibold" id="modal-title">Details</h3>
+        <button type="button" id="modal-close" class="btn btn-muted">Close</button>
+      </div>
+      <div id="modal-body" class="text-sm text-slate-300"></div>
+    </div>
+  </div>
+
   <script src="app.js"></script>
 </body>
 </html>

@@ -284,10 +284,10 @@ function riskDetailHTML(reasons) {
   if (!reasons.length) return `<p>No detailed reasons available.</p>`;
   return `<ul style="display:flex;flex-direction:column;gap:0.5rem;list-style:none">`
     + reasons.map(r => `
-      <li style="border-radius:2px;border:1px solid var(--border);background:oklch(0.20 0.021 258/0.6);padding:0.75rem">
-        <p style="font-weight:500;color:var(--fg);margin-bottom:0.25rem">${esc(r.label)}</p>
-        <p class="text-mono-muted">${r.value != null ? `value ${r.value}` : ''}${r.threshold != null ? ` · threshold ${r.threshold}` : ''}</p>
-        ${r.paths ? `<p style="margin-top:0.25rem;font-family:var(--font-mono);font-size:0.7rem;color:var(--warning)">${r.paths.map(p => esc(p)).join(' · ')}</p>` : ''}
+      <li style="border-radius:2px;border:1px solid #374151;background:#111827;padding:0.75rem">
+        <p style="font-weight:500;color:#f1f5f9;margin-bottom:0.25rem">${esc(r.label)}</p>
+        <p style="font-family:var(--font-mono);font-size:0.75rem;color:#9ca3af">${r.value != null ? `value ${r.value}` : ''}${r.threshold != null ? ` · threshold ${r.threshold}` : ''}</p>
+        ${r.paths ? `<p style="margin-top:0.25rem;font-family:var(--font-mono);font-size:0.7rem;color:#fbbf24">${r.paths.map(p => esc(p)).join(' · ')}</p>` : ''}
       </li>`).join('')
     + `</ul>`;
 }
@@ -416,10 +416,33 @@ function showRequestModal(req) {
     </dl>`);
 }
 
-/* ─── Charts ─────────────────────────────────────────────────────────────── */
-const CHART_DEFAULTS = {
-  plugins: { legend: { labels: { color: 'oklch(0.68 0.022 256)', font: { family: 'JetBrains Mono, monospace', size: 11 } } } },
+/* ─── Chart colors (Canvas API needs real values, not CSS vars / oklch) ───── */
+const CC = {
+  primary:    '#34d399',  // emerald
+  warning:    '#fbbf24',  // amber
+  danger:     '#f87171',  // red
+  success:    '#4ade80',  // green
+  info:       '#60a5fa',  // blue
+  border:     '#374151',  // gray-700
+  mutedFg:    '#9ca3af',  // gray-400
+  bg:         '#111827',  // near-black
 };
+
+function hexRgba(hex, alpha) {
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+function makeGradient(ctx, canvas, hex, alpha = 0.3) {
+  const g = ctx.createLinearGradient(0, 0, 0, canvas.offsetHeight || 200);
+  g.addColorStop(0, hexRgba(hex, alpha));
+  g.addColorStop(1, hexRgba(hex, 0));
+  return g;
+}
+
+const LEGEND_OPTS = { color: CC.mutedFg, font: { family: 'JetBrains Mono, monospace', size: 11 } };
 
 function upsertChart(id, type, labels, datasets, extraOpts = {}) {
   const canvas = $(id);
@@ -428,31 +451,19 @@ function upsertChart(id, type, labels, datasets, extraOpts = {}) {
   charts[id] = new Chart(canvas.getContext('2d'), {
     type,
     data: { labels, datasets },
-    options: {
-      responsive: true,
-      ...CHART_DEFAULTS,
-      ...extraOpts,
-      plugins: { ...CHART_DEFAULTS.plugins, ...(extraOpts.plugins || {}) },
-    },
+    options: { responsive: true, ...extraOpts },
   });
 }
 
 function lineChartOptions(detailed = false) {
   return {
     scales: {
-      x: { ticks: { color: 'oklch(0.68 0.022 256)', font: { size: 11 } }, grid: { color: 'oklch(0.30 0.024 258)' } },
-      y: { ticks: { color: 'oklch(0.68 0.022 256)', font: { size: 11 } }, grid: { color: 'oklch(0.30 0.024 258)' } },
+      x: { ticks: { color: CC.mutedFg, font: { size: 11 } }, grid: { color: CC.border } },
+      y: { ticks: { color: CC.mutedFg, font: { size: 11 } }, grid: { color: CC.border } },
     },
-    plugins: { legend: { display: detailed, labels: { color: 'oklch(0.68 0.022 256)', font: { size: 11 } } } },
+    plugins: { legend: { display: detailed, labels: LEGEND_OPTS } },
     elements: { point: { radius: 0 } },
   };
-}
-
-function makeGradient(ctx, canvas, color, alpha = 0.3) {
-  const g = ctx.createLinearGradient(0, 0, 0, canvas.height || 200);
-  g.addColorStop(0, color.replace(')', ` / ${alpha})`).replace('oklch(', 'oklch('));
-  g.addColorStop(1, color.replace(')', ' / 0)').replace('oklch(', 'oklch('));
-  return g;
 }
 
 /* ─── Rendering helpers ──────────────────────────────────────────────────── */
@@ -536,12 +547,11 @@ async function loadOverview() {
   const canvas = $('chart-requests');
   if (canvas) {
     const ctx = canvas.getContext('2d');
-    const grad = makeGradient(ctx, canvas, 'var(--primary)', 0.35);
     upsertChart('chart-requests', 'line', labels, [{
       label: 'Requests',
       data: series.map(p => p.requests),
-      borderColor: 'oklch(0.82 0.16 172)',
-      backgroundColor: grad,
+      borderColor: CC.primary,
+      backgroundColor: makeGradient(ctx, canvas, CC.primary, 0.35),
       fill: true,
       borderWidth: 2,
       tension: 0.3,
@@ -550,16 +560,15 @@ async function loadOverview() {
 
   upsertChart('chart-status', 'doughnut', ['2xx','3xx','4xx','5xx'], [{
     data: [overview.count_2xx, overview.count_3xx, overview.count_4xx, overview.count_5xx],
-    backgroundColor: ['oklch(0.79 0.16 160)','oklch(0.72 0.13 250)','oklch(0.82 0.15 78)','oklch(0.68 0.2 22)'],
-    borderColor: 'oklch(0.16 0.019 258)',
+    backgroundColor: [CC.success, CC.info, CC.warning, CC.danger],
+    borderColor: CC.bg,
     borderWidth: 2,
-  }], { plugins: { legend: { labels: { color: 'oklch(0.68 0.022 256)', font: { size: 11 } } } } });
+  }], { plugins: { legend: { labels: LEGEND_OPTS } } });
 
   const suspicious = clients.filter(c => ['suspicious','elevated','CrowdSec decision'].includes(c.risk)).slice(0, 10);
-  setInner('top-suspicious-clients', tableHTML(
-    ['IP','Requests','404','Risk'],
-    suspicious.map(c => [linkIP(c.ip), fmtNum(c.requests), c.count_404, riskBadge(c)])
-  ));
+  setInner('top-suspicious-clients', suspicious.length
+    ? tableHTML(['IP','Requests','404','Risk'], suspicious.map(c => [linkIP(c.ip), fmtNum(c.requests), c.count_404, riskBadge(c)]))
+    : `<p class="no-data" style="text-align:left">No elevated-risk clients in selected range — all IPs within normal thresholds.</p>`);
 
   const pathRows = (paths.suspicious_paths || []).slice(0, 10);
   setInner('recent-suspicious-paths', tableHTML(
@@ -595,9 +604,9 @@ async function loadTraffic() {
   if (canvas) {
     const ctx = canvas.getContext('2d');
     upsertChart('chart-traffic-detail', 'line', labels, [
-      { label: 'Requests', data: series.map(p => p.requests), borderColor: 'oklch(0.82 0.16 172)', backgroundColor: makeGradient(ctx, canvas, 'oklch(0.82 0.16 172)', 0.25), fill: true, borderWidth: 2, tension: 0.3 },
-      { label: '4xx',      data: series.map(p => p.count_4xx), borderColor: 'oklch(0.82 0.15 78)', backgroundColor: 'transparent', borderWidth: 1.6, tension: 0.3 },
-      { label: '5xx',      data: series.map(p => p.count_5xx), borderColor: 'oklch(0.68 0.2 22)',  backgroundColor: 'transparent', borderWidth: 1.6, tension: 0.3 },
+      { label: 'Requests', data: series.map(p => p.requests), borderColor: CC.primary, backgroundColor: makeGradient(ctx, canvas, CC.primary, 0.25), fill: true, borderWidth: 2, tension: 0.3 },
+      { label: '4xx',      data: series.map(p => p.count_4xx), borderColor: CC.warning, backgroundColor: 'transparent', borderWidth: 1.6, tension: 0.3 },
+      { label: '5xx',      data: series.map(p => p.count_5xx), borderColor: CC.danger,  backgroundColor: 'transparent', borderWidth: 1.6, tension: 0.3 },
     ], lineChartOptions(true));
   }
 

@@ -368,16 +368,16 @@ func (s *Store) PurgeOlderThan(cutoff time.Time) error {
 }
 
 type DecisionRow struct {
-	ID         int64
-	Scope      string
-	Value      string
-	Action     string
-	Reason     string
-	Origin     string
-	FirstSeen  time.Time
-	LastSeen   time.Time
-	Expiration time.Time
-	Active     bool
+	ID         int64     `json:"id"`
+	Scope      string    `json:"scope"`
+	Value      string    `json:"value"`
+	Action     string    `json:"action"`
+	Reason     string    `json:"reason"`
+	Origin     string    `json:"origin"`
+	FirstSeen  time.Time `json:"first_seen"`
+	LastSeen   time.Time `json:"last_seen"`
+	Expiration time.Time `json:"expiration"`
+	Active     bool      `json:"active"`
 }
 
 func (s *Store) UpsertDecision(d DecisionRow) error {

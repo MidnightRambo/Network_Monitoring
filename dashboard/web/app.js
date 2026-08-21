@@ -1,55 +1,144 @@
-const views = ['overview', 'traffic', 'requests', 'clients', 'suspicious', 'crowdsec'];
-let charts = {};
-let currentView = 'overview';
-let lastStatus = null;
-let requestPage = 1;
+/* ─── State ───────────────────────────────────────────────────────────────── */
+const VIEWS = ['overview', 'traffic', 'requests', 'clients', 'suspicious', 'crowdsec'];
+const VIEW_LABELS = { overview: 'Overview', traffic: 'Traffic', requests: 'Requests', clients: 'Clients', suspicious: 'Suspicious', crowdsec: 'CrowdSec' };
+
+let charts        = {};
+let currentView   = 'overview';
+let currentRange  = '24h';
+let lastStatus    = null;
+let requestPage   = 1;
 let requestFilters = {};
 let selectedClientIP = null;
+let allClients    = [];
+let modalTrail    = [];
+let refreshTimer  = null;
 
-function $(id) { return document.getElementById(id); }
-
-function setLoading(on) {
-  $('loading').classList.toggle('hidden', !on);
-}
-
-function riskClass(risk) {
-  if (!risk) return 'risk-normal';
-  const r = risk.toLowerCase();
-  if (r.includes('crowdsec')) return 'risk-crowdsec';
-  if (r === 'suspicious') return 'risk-suspicious';
-  if (r === 'elevated') return 'risk-elevated';
-  return 'risk-normal';
-}
-
-function fmtTime(ts) {
-  if (!ts) return '—';
-  return new Date(ts).toLocaleString();
-}
+/* ─── DOM helpers ────────────────────────────────────────────────────────── */
+const $ = id => document.getElementById(id);
 
 function esc(s) {
   return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
-function tableHTML(headers, rows, rowClass = '') {
-  if (!rows.length) return '<p class="text-slate-500 text-sm py-4">No data in selected range.</p>';
+/* ─── Formatters ─────────────────────────────────────────────────────────── */
+function fmtTime(ts) {
+  if (!ts) return '—';
+  try {
+    return new Date(ts).toLocaleString(undefined, { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  } catch { return ts; }
+}
+
+function fmtNum(n) {
+  if (n == null) return '—';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 10_000) return `${(n / 1000).toFixed(1)}k`;
+  return n.toLocaleString();
+}
+
+function statusPill(code) {
+  const n = parseInt(code, 10);
+  const cls = n >= 500 ? 's5xx' : n >= 400 ? 's4xx' : n >= 300 ? 's3xx' : 's2xx';
+  return `<span class="status-pill ${cls}">${esc(code)}</span>`;
+}
+
+function riskTone(risk) {
+  const r = (risk ?? '').toLowerCase();
+  if (r.includes('crowdsec')) return 'critical';
+  if (r === 'suspicious') return 'suspicious';
+  if (r === 'elevated') return 'elevated';
+  return '';
+}
+
+function riskBadge(c, clickable = true) {
+  const tone = riskTone(c.risk);
+  const attrs = clickable
+    ? `data-risk='${esc(JSON.stringify(c.risk_reasons || []))}' data-risk-label="${esc(c.risk)}"`
+    : '';
+  return `<button type="button" class="risk-badge ${tone}" ${attrs}><span class="rdot"></span>${esc(c.risk)}</button>`;
+}
+
+function linkIP(ip) {
+  return `<button type="button" class="link-cell" data-ip="${esc(ip)}">${esc(ip)}<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg></button>`;
+}
+function linkHost(host) {
+  return `<button type="button" class="link-cell" data-host="${esc(host)}">${esc(host)}<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg></button>`;
+}
+function linkPath(path) {
+  return `<button type="button" class="link-cell" data-path="${esc(path)}">${esc(path)}<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg></button>`;
+}
+
+const CHEVRON = `<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>`;
+
+/* ─── Table helper ───────────────────────────────────────────────────────── */
+function tableHTML(headers, rows, { onRowClick = false } = {}) {
+  if (!rows.length) return `<p class="no-data">No data in selected range.</p>`;
   const head = headers.map(h => `<th>${h}</th>`).join('');
-  const body = rows.map(r => `<tr class="${rowClass}">${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('');
-  return `<table class="data"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+  const body = rows.map((r, i) =>
+    `<tr${onRowClick ? ` class="clickable" data-row="${i}"` : ''}>${r.map(c => `<td>${c}</td>`).join('')}</tr>`
+  ).join('');
+  return `<div class="table-wrap"><table class="data-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
-function currentRange() {
-  return $('range-select').value || '24h';
+/* ─── Bind table links ───────────────────────────────────────────────────── */
+function bindTableLinks(root) {
+  root.querySelectorAll('[data-ip]').forEach(el =>
+    el.addEventListener('click', () => showClientModal(el.dataset.ip)));
+  root.querySelectorAll('[data-host]').forEach(el =>
+    el.addEventListener('click', () => showHostModal(el.dataset.host)));
+  root.querySelectorAll('[data-path]').forEach(el =>
+    el.addEventListener('click', () => showPathModal(el.dataset.path)));
+  root.querySelectorAll('[data-risk]').forEach(el =>
+    el.addEventListener('click', () => {
+      let reasons = [];
+      try { reasons = JSON.parse(el.dataset.risk); } catch (_) {}
+      openModal(`Risk · ${el.dataset.riskLabel}`, riskDetailHTML(reasons));
+    }));
+  root.querySelectorAll('[data-req]').forEach(el =>
+    el.addEventListener('click', () => {
+      try { showRequestModal(JSON.parse(el.dataset.req)); } catch (_) {}
+    }));
 }
 
-async function api(path, opts = {}) {
-  const range = opts.range ?? currentRange();
+/* ─── API ────────────────────────────────────────────────────────────────── */
+async function api(path, skipRange = false) {
   const sep = path.includes('?') ? '&' : '?';
-  const url = opts.skipRange ? path : `${path}${sep}range=${encodeURIComponent(range)}`;
+  const url = skipRange ? path : `${path}${sep}range=${encodeURIComponent(currentRange)}`;
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${path}: ${res.status}`);
   return res.json();
 }
 
+/* ─── Navigation ─────────────────────────────────────────────────────────── */
+function goToView(view, opts = {}) {
+  if (!VIEWS.includes(view)) return;
+  currentView = view;
+  if (opts.filters) { requestFilters = opts.filters; requestPage = 1; }
+  if (opts.ip)      { selectedClientIP = opts.ip; }
+  updateNav();
+  updateHash();
+  refresh();
+}
+
+function navigateToRequests(filters = {}) {
+  requestFilters = { ...requestFilters, ...filters };
+  requestPage = 1;
+  closeModal();
+  goToView('requests');
+}
+
+function updateNav() {
+  document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === currentView));
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  const el = $('view-' + currentView);
+  if (el) el.classList.add('active');
+  const label = VIEW_LABELS[currentView] || currentView;
+  const crumb = $('topbar-crumb');
+  const title = $('topbar-title');
+  if (crumb) crumb.textContent = label;
+  if (title) title.textContent = label;
+}
+
+/* ─── Hash state ─────────────────────────────────────────────────────────── */
 function parseHashState() {
   const hash = location.hash.replace(/^#/, '');
   if (!hash) return {};
@@ -64,14 +153,11 @@ function parseHashState() {
 function updateHash() {
   const params = new URLSearchParams();
   if (currentView === 'requests') {
-    Object.entries(requestFilters).forEach(([k, v]) => {
-      if (v !== '' && v != null) params.set(k, v);
-    });
+    Object.entries(requestFilters).forEach(([k, v]) => { if (v) params.set(k, v); });
     if (requestPage > 1) params.set('page', String(requestPage));
   }
-  if (selectedClientIP && currentView === 'clients') {
-    params.set('ip', selectedClientIP);
-  }
+  if (selectedClientIP && currentView === 'clients') params.set('ip', selectedClientIP);
+  if (currentRange !== '24h') params.set('range', currentRange);
   const qs = params.toString();
   const next = `#${currentView}${qs ? '?' + qs : ''}`;
   if (location.hash !== next) history.pushState(null, '', next);
@@ -79,273 +165,419 @@ function updateHash() {
 
 function applyHashState() {
   const state = parseHashState();
-  if (state.view && views.includes(state.view)) currentView = state.view;
+  if (state.view && VIEWS.includes(state.view)) currentView = state.view;
+  if (state.range) setRange(state.range, false);
   if (state.page) requestPage = parseInt(state.page, 10) || 1;
   if (state.ip && currentView === 'clients') selectedClientIP = state.ip;
   requestFilters = {};
   ['ip','host','method','path','status','status_class','search','suspicious'].forEach(k => {
     if (state[k]) requestFilters[k] = state[k];
   });
-  syncNav();
+  updateNav();
   syncFilterForm();
 }
 
-function syncNav() {
-  document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === currentView));
-  document.querySelectorAll('.view').forEach(v => v.classList.add('hidden'));
-  const el = $('view-' + currentView);
-  if (el) el.classList.remove('hidden');
-}
-
 function syncFilterForm() {
-  const form = $('request-filters');
+  const form = $('view-requests');
   if (!form) return;
   ['ip','host','method','path','status','status_class','search'].forEach(name => {
-    const input = form.elements[name];
+    const input = form.querySelector(`[name="${name}"]`);
     if (input) input.value = requestFilters[name] || '';
   });
-  form.elements.suspicious.checked = requestFilters.suspicious === 'true';
+  const susp = form.querySelector('[name="suspicious"]');
+  if (susp) susp.checked = requestFilters.suspicious === 'true';
 }
 
-function showModal(title, html) {
-  $('modal-title').textContent = title;
-  $('modal-body').innerHTML = html;
-  $('modal-backdrop').classList.remove('hidden');
+/* ─── Range ──────────────────────────────────────────────────────────────── */
+function setRange(r, andRefresh = true) {
+  currentRange = r;
+  document.querySelectorAll('.range-tab').forEach(btn => btn.classList.toggle('active', btn.dataset.range === r));
+  if (andRefresh) { updateHash(); refresh(); }
 }
 
-function hideModal() {
-  $('modal-backdrop').classList.add('hidden');
-}
-
-function statusDiagnostic(key) {
-  if (!lastStatus) return;
-  if (key === 'logs') {
-    showModal('Traefik Logs', `<p>Healthy: <strong>${lastStatus.logs_healthy}</strong></p><p>Last log event: ${fmtTime(lastStatus.last_log_event)}</p>`);
-    return;
-  }
-  if (key === 'lapi') {
-    showModal('CrowdSec LAPI', `
-      <p>Healthy: <strong>${lastStatus.crowdsec_lapi_healthy}</strong></p>
-      <p>Endpoint: <code>${esc(lastStatus.crowdsec_lapi_url || 'http://crowdsec:8080')}</code></p>
-      <p>Error: ${esc(lastStatus.crowdsec_lapi_error || 'none')}</p>
-      <p>Last OK: ${fmtTime(lastStatus.crowdsec_lapi_last_ok)}</p>
-      <p>Last decision sync: ${fmtTime(lastStatus.last_decision_sync)}</p>`);
-    return;
-  }
-  if (key === 'metrics') {
-    showModal('CrowdSec Metrics', `
-      <p>Healthy: <strong>${lastStatus.crowdsec_metrics_healthy}</strong></p>
-      <p>Endpoint: <code>${esc(lastStatus.crowdsec_metrics_url || 'http://crowdsec:6060/metrics')}</code></p>
-      <p>Error: ${esc(lastStatus.crowdsec_metrics_error || 'none')}</p>
-      <p>Last OK: ${fmtTime(lastStatus.crowdsec_metrics_last_ok)}</p>
-      <p>Version: ${esc(lastStatus.crowdsec_version || '—')}</p>`);
-  }
-}
-
+/* ─── Status / health pills ──────────────────────────────────────────────── */
 async function loadStatus() {
   const s = await fetch('/api/status').then(r => r.json());
   lastStatus = s;
-  const pill = (el, ok, label) => {
-    el.textContent = label;
-    el.className = 'pill ' + (ok ? 'ok' : 'err');
-  };
-  pill($('status-logs'), s.logs_healthy, `Traefik Logs: ${s.logs_healthy ? 'Healthy' : 'Error'}`);
-  pill($('status-cs'), s.crowdsec_lapi_healthy, `CrowdSec LAPI: ${s.crowdsec_lapi_healthy ? 'Healthy' : 'Error'}`);
-  pill($('status-metrics'), s.crowdsec_metrics_healthy, `CrowdSec Metrics: ${s.crowdsec_metrics_healthy ? 'Healthy' : 'Error'}`);
-  $('status-updated').textContent = `Updated: ${new Date().toLocaleTimeString()}`;
+  setHealthPill('hp-logs',     s.logs_healthy,              'Logs');
+  setHealthPill('hp-lapi',     s.crowdsec_lapi_healthy,     'LAPI');
+  setHealthPill('hp-metrics',  s.crowdsec_metrics_healthy,  'Metrics');
+  const t = new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  const ri = $('refresh-time'); if (ri) ri.textContent = t;
+  const ft = $('footer-time');  if (ft) ft.textContent = t;
+  const sl = $('stream-label'); if (sl) sl.textContent = s.demo === false ? 'live stream' : 'demo stream';
   return s;
 }
 
-function navigateToRequests(filters = {}) {
-  requestFilters = { ...requestFilters, ...filters };
-  requestPage = 1;
-  goToView('requests');
+function setHealthPill(id, ok, label) {
+  const el = $(id);
+  if (!el) return;
+  el.classList.toggle('err', !ok);
+  el.querySelector('span:last-child').textContent = label;
 }
 
-function goToView(view) {
-  currentView = view;
-  syncNav();
-  updateHash();
-  refresh();
+/* ─── Modal ──────────────────────────────────────────────────────────────── */
+function openModal(title, html) {
+  modalTrail = [{ title, html }];
+  renderModal();
 }
 
-function goToClient(ip) {
-  selectedClientIP = ip;
-  goToView('clients');
+function pushModal(title, html) {
+  modalTrail.push({ title, html });
+  renderModal();
 }
 
-function renderKPIs(data) {
-  const cards = [
-    ['Requests', data.total_requests, {}],
-    ['Unique IPs', data.unique_ips, {}],
-    ['4xx', data.count_4xx, { status_class: '4xx' }],
-    ['5xx', data.count_5xx, { status_class: '5xx' }],
-    ['Suspicious', data.suspicious_requests, { suspicious: 'true' }],
-    ['Active Decisions', data.active_decisions, {}],
-  ];
-  $('kpi-cards').innerHTML = cards.map(([k,v,f]) =>
-    `<button type="button" class="card kpi-card text-left" data-kpi-filter='${JSON.stringify(f)}'>
-      <div class="text-xs text-slate-400">${k}</div>
-      <div class="text-2xl font-semibold mt-1">${v ?? 0}</div>
-    </button>`
-  ).join('');
-  document.querySelectorAll('.kpi-card').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const f = JSON.parse(btn.dataset.kpiFilter || '{}');
-      if (Object.keys(f).length) navigateToRequests(f);
-    });
-  });
+function closeModal() {
+  modalTrail = [];
+  const el = $('modal');
+  if (el) el.classList.remove('open');
 }
 
-function upsertChart(id, type, labels, datasets) {
-  const ctx = $(id).getContext('2d');
-  if (charts[id]) charts[id].destroy();
-  charts[id] = new Chart(ctx, {
+function renderModal() {
+  if (!modalTrail.length) { closeModal(); return; }
+  const current = modalTrail[modalTrail.length - 1];
+
+  const trailEl = $('modal-trail');
+  if (trailEl) {
+    trailEl.innerHTML = modalTrail.map((e, i) => {
+      const isCurrent = i === modalTrail.length - 1;
+      return (i > 0 ? `<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>` : '')
+        + `<button class="${isCurrent ? 'trail-current' : ''}" data-trail-idx="${i}">${esc(e.title)}</button>`;
+    }).join('');
+    trailEl.querySelectorAll('[data-trail-idx]').forEach(btn =>
+      btn.addEventListener('click', () => {
+        const idx = parseInt(btn.dataset.trailIdx, 10);
+        modalTrail = modalTrail.slice(0, idx + 1);
+        renderModal();
+      }));
+  }
+
+  const titleEl = $('modal-title'); if (titleEl) titleEl.textContent = current.title;
+  const backBtn = $('modal-back');  if (backBtn) backBtn.style.display = modalTrail.length > 1 ? '' : 'none';
+  const bodyEl  = $('modal-body');  if (bodyEl) { bodyEl.innerHTML = current.html; bindModalBody(bodyEl); }
+
+  const modal = $('modal');
+  if (modal) modal.classList.add('open');
+}
+
+function bindModalBody(root) {
+  bindTableLinks(root);
+  root.querySelectorAll('[data-nav-requests]').forEach(el =>
+    el.addEventListener('click', () => navigateToRequests(JSON.parse(el.dataset.navRequests))));
+  root.querySelectorAll('[data-push-modal]').forEach(el =>
+    el.addEventListener('click', () => {
+      const type = el.dataset.pushModal;
+      if (type === 'risk') {
+        const reasons = JSON.parse(el.dataset.riskReasons || '[]');
+        pushModal(`Risk · ${el.dataset.riskLabel || ''}`, riskDetailHTML(reasons));
+      }
+      if (type === 'client') {
+        const ip = el.dataset.clientIp;
+        const c = allClients.find(x => x.ip === ip);
+        if (c) pushModal(`Client · ${ip}`, clientDetailHTML(c));
+      }
+    }));
+}
+
+/* ─── Modal content builders ─────────────────────────────────────────────── */
+function riskDetailHTML(reasons) {
+  if (!reasons.length) return `<p>No detailed reasons available.</p>`;
+  return `<ul style="display:flex;flex-direction:column;gap:0.5rem;list-style:none">`
+    + reasons.map(r => `
+      <li style="border-radius:2px;border:1px solid var(--border);background:oklch(0.20 0.021 258/0.6);padding:0.75rem">
+        <p style="font-weight:500;color:var(--fg);margin-bottom:0.25rem">${esc(r.label)}</p>
+        <p class="text-mono-muted">${r.value != null ? `value ${r.value}` : ''}${r.threshold != null ? ` · threshold ${r.threshold}` : ''}</p>
+        ${r.paths ? `<p style="margin-top:0.25rem;font-family:var(--font-mono);font-size:0.7rem;color:var(--warning)">${r.paths.map(p => esc(p)).join(' · ')}</p>` : ''}
+      </li>`).join('')
+    + `</ul>`;
+}
+
+function clientDetailHTML(c) {
+  const riskReasons = JSON.stringify(c.risk_reasons || []);
+  return `
+    <div class="drill-actions">
+      <button class="drill-action" data-nav-requests='${esc(JSON.stringify({ ip: c.ip }))}'>All requests ${CHEVRON}</button>
+      <button class="drill-action" data-nav-requests='${esc(JSON.stringify({ ip: c.ip, suspicious: 'true' }))}'>Suspicious ${CHEVRON}</button>
+      <button class="drill-action" data-nav-requests='${esc(JSON.stringify({ ip: c.ip, status_class: '4xx' }))}'>4xx only ${CHEVRON}</button>
+      <button class="drill-action" data-push-modal="risk" data-risk-reasons='${esc(riskReasons)}' data-risk-label="${esc(c.risk)}">Risk factors ${CHEVRON}</button>
+    </div>
+    <div class="mini-stat-grid mini-stat-grid-4">
+      <div class="mini-stat"><div class="mini-stat-label">Requests</div><div class="mini-stat-value">${fmtNum(c.requests)}</div></div>
+      <div class="mini-stat"><div class="mini-stat-label">404s</div><div class="mini-stat-value">${c.count_404}</div></div>
+      <div class="mini-stat"><div class="mini-stat-label">Peak rpm</div><div class="mini-stat-value">${(c.peak_rpm ?? 0).toFixed(1)}</div></div>
+      <div class="mini-stat"><div class="mini-stat-label">Risk score</div><div class="mini-stat-value">${c.risk_score ?? '—'}</div></div>
+    </div>
+    <div class="section-label">Top paths</div>
+    ${tableHTML(['Path','Requests',''],
+      (c.top_paths || []).slice(0, 8).map(p => [
+        `<span class="text-mono">${esc(p.path)}</span>`,
+        p.requests,
+        `<button class="link-cell" data-nav-requests='${esc(JSON.stringify({ ip: c.ip, path: p.path }))}'>inspect ${CHEVRON}</button>`
+      ]))}
+    <div class="pair-grid">
+      <div>
+        <div class="section-label mt-1">Methods</div>
+        <span class="text-mono">${Object.entries(c.methods || {}).map(([m,n]) => `${m}:${n}`).join(' · ') || '—'}</span>
+      </div>
+      <div>
+        <div class="section-label mt-1">Status breakdown</div>
+        <span class="text-mono">${Object.entries(c.status_breakdown || {}).map(([k,v]) => `${k}:${v}`).join(' · ') || '—'}</span>
+      </div>
+    </div>
+    <p style="margin-top:1rem" class="text-mono-muted">CrowdSec: ${esc(c.crowdsec_status || '—')}</p>`;
+}
+
+async function showClientModal(ip) {
+  const c = allClients.find(x => x.ip === ip);
+  if (c) { openModal(`Client · ${ip}`, clientDetailHTML(c)); return; }
+  try {
+    const d = await api(`/api/clients/${encodeURIComponent(ip)}`);
+    openModal(`Client · ${ip}`, clientDetailHTML({ ip, ...d }));
+  } catch(e) {
+    openModal(`Client · ${ip}`, `<p class="text-err">Failed to load: ${esc(e.message)}</p>`);
+  }
+}
+
+async function showHostModal(host) {
+  try {
+    const d = await api(`/api/hosts/${encodeURIComponent(host)}`);
+    openModal(`Host · ${host}`, `
+      <div class="drill-actions">
+        <button class="drill-action" data-nav-requests='${esc(JSON.stringify({ host }))}'>All requests ${CHEVRON}</button>
+        <button class="drill-action" data-nav-requests='${esc(JSON.stringify({ host, status_class: '5xx' }))}'>5xx only ${CHEVRON}</button>
+        <button class="drill-action" data-nav-requests='${esc(JSON.stringify({ host, suspicious: 'true' }))}'>Suspicious ${CHEVRON}</button>
+      </div>
+      <div class="mini-stat-grid mini-stat-grid-4">
+        <div class="mini-stat"><div class="mini-stat-label">Requests</div><div class="mini-stat-value">${fmtNum(d.total_requests ?? d.requests)}</div></div>
+        <div class="mini-stat"><div class="mini-stat-label">Unique IPs</div><div class="mini-stat-value">${d.unique_ips ?? '—'}</div></div>
+        <div class="mini-stat"><div class="mini-stat-label">4xx</div><div class="mini-stat-value">${fmtNum(d.count_4xx)}</div></div>
+        <div class="mini-stat"><div class="mini-stat-label">5xx</div><div class="mini-stat-value">${fmtNum(d.count_5xx)}</div></div>
+      </div>
+      <div class="section-label">Top paths</div>
+      ${tableHTML(['Path','Requests',''],
+        (d.top_paths || []).slice(0,8).map(p => [
+          `<span class="text-mono">${esc(p.path)}</span>`,
+          p.requests,
+          `<button class="link-cell" data-nav-requests='${esc(JSON.stringify({ host, path: p.path }))}'>inspect ${CHEVRON}</button>`
+        ]))}
+      <div class="section-label mt-4">Suspicious paths</div>
+      ${tableHTML(['Path','Requests',''],
+        (d.suspicious_paths || []).map(p => [
+          `<span class="text-err">${esc(p.path)}</span>`,
+          p.requests,
+          `<button class="link-cell" data-nav-requests='${esc(JSON.stringify({ host, path: p.path }))}'>inspect ${CHEVRON}</button>`
+        ]), {})}
+    `);
+  } catch(e) {
+    openModal(`Host · ${host}`, `<p class="text-err">Failed to load: ${esc(e.message)}</p>`);
+  }
+}
+
+async function showPathModal(path) {
+  try {
+    const d = await api(`/api/paths/${encodeURIComponent(path)}`);
+    openModal(`Path · ${path}`, `
+      <div class="drill-actions">
+        <button class="drill-action" data-nav-requests='${esc(JSON.stringify({ path }))}'>All requests ${CHEVRON}</button>
+        <button class="drill-action" data-nav-requests='${esc(JSON.stringify({ path, suspicious: 'true' }))}'>Suspicious ${CHEVRON}</button>
+      </div>
+      <div class="mini-stat-grid mini-stat-grid-3">
+        <div class="mini-stat"><div class="mini-stat-label">Requests</div><div class="mini-stat-value">${fmtNum(d.total_requests)}</div></div>
+        <div class="mini-stat"><div class="mini-stat-label">Unique IPs</div><div class="mini-stat-value">${d.unique_ips ?? '—'}</div></div>
+        <div class="mini-stat"><div class="mini-stat-label">Suspicious</div><div class="mini-stat-value">${d.suspicious ? 'yes' : 'no'}</div></div>
+      </div>
+      <div class="section-label">Source IPs</div>
+      ${tableHTML(['IP','Requests'],
+        (d.source_ips || []).slice(0,12).map(x => [linkIP(x.ip), x.requests]))}
+    `);
+  } catch(e) {
+    openModal(`Path · ${path}`, `<p class="text-err">Failed to load: ${esc(e.message)}</p>`);
+  }
+}
+
+function showRequestModal(req) {
+  const c = allClients.find(x => x.ip === req.client_ip);
+  openModal(`Request · ${req.method} ${req.path}`, `
+    <div class="drill-actions">
+      ${c ? `<button class="drill-action" data-push-modal="client" data-client-ip="${esc(req.client_ip)}">Client profile ${CHEVRON}</button>` : ''}
+      <button class="drill-action" data-nav-requests='${esc(JSON.stringify({ ip: req.client_ip }))}'>Requests from IP ${CHEVRON}</button>
+      <button class="drill-action" data-nav-requests='${esc(JSON.stringify({ path: req.path }))}'>Same path ${CHEVRON}</button>
+      <button class="drill-action" data-nav-requests='${esc(JSON.stringify({ host: req.host }))}'>Same host ${CHEVRON}</button>
+    </div>
+    <dl class="detail-dl">
+      <dt>Time</dt><dd>${fmtTime(req.ts)}</dd>
+      <dt>Client IP</dt><dd>${esc(req.client_ip)}</dd>
+      <dt>Method</dt><dd>${esc(req.method)}</dd>
+      <dt>Host</dt><dd>${esc(req.host)}</dd>
+      <dt>Path</dt><dd><code style="color:var(--fg)">${esc(req.path)}</code></dd>
+      <dt>Status</dt><dd>${statusPill(req.status)}</dd>
+      <dt>Duration</dt><dd>${req.duration_ms != null ? req.duration_ms + ' ms' : '—'}</dd>
+      <dt>Suspicious</dt><dd>${req.suspicious ? '<span class="text-err">yes</span>' : 'no'}</dd>
+    </dl>`);
+}
+
+/* ─── Charts ─────────────────────────────────────────────────────────────── */
+const CHART_DEFAULTS = {
+  plugins: { legend: { labels: { color: 'oklch(0.68 0.022 256)', font: { family: 'JetBrains Mono, monospace', size: 11 } } } },
+};
+
+function upsertChart(id, type, labels, datasets, extraOpts = {}) {
+  const canvas = $(id);
+  if (!canvas) return;
+  if (charts[id]) { charts[id].destroy(); }
+  charts[id] = new Chart(canvas.getContext('2d'), {
     type,
     data: { labels, datasets },
     options: {
       responsive: true,
-      plugins: { legend: { labels: { color: '#cbd5e1' } } },
-      scales: type === 'line' ? {
-        x: { ticks: { color: '#94a3b8' }, grid: { color: '#1e293b' } },
-        y: { ticks: { color: '#94a3b8' }, grid: { color: '#1e293b' } },
-      } : {},
+      ...CHART_DEFAULTS,
+      ...extraOpts,
+      plugins: { ...CHART_DEFAULTS.plugins, ...(extraOpts.plugins || {}) },
     },
   });
 }
 
+function lineChartOptions(detailed = false) {
+  return {
+    scales: {
+      x: { ticks: { color: 'oklch(0.68 0.022 256)', font: { size: 11 } }, grid: { color: 'oklch(0.30 0.024 258)' } },
+      y: { ticks: { color: 'oklch(0.68 0.022 256)', font: { size: 11 } }, grid: { color: 'oklch(0.30 0.024 258)' } },
+    },
+    plugins: { legend: { display: detailed, labels: { color: 'oklch(0.68 0.022 256)', font: { size: 11 } } } },
+    elements: { point: { radius: 0 } },
+  };
+}
+
+function makeGradient(ctx, canvas, color, alpha = 0.3) {
+  const g = ctx.createLinearGradient(0, 0, 0, canvas.height || 200);
+  g.addColorStop(0, color.replace(')', ` / ${alpha})`).replace('oklch(', 'oklch('));
+  g.addColorStop(1, color.replace(')', ' / 0)').replace('oklch(', 'oklch('));
+  return g;
+}
+
+/* ─── Rendering helpers ──────────────────────────────────────────────────── */
+function setInner(id, html) {
+  const el = $(id);
+  if (el) { el.innerHTML = html; bindTableLinks(el); }
+}
+
+/* ─── Status code distribution ───────────────────────────────────────────── */
 function renderStatusCodes(codes) {
-  const entries = Object.entries(codes || {}).sort((a,b) => parseInt(a[0],10) - parseInt(b[0],10));
-  if (!entries.length) {
-    $('status-code-table').innerHTML = '<p class="text-slate-500 text-sm">No status codes in range.</p>';
-    return;
-  }
-  const max = Math.max(...entries.map(([,n]) => n));
-  $('status-code-table').innerHTML = entries.map(([code, count]) => {
-    const pct = max ? Math.round(count / max * 100) : 0;
-    return `<div class="code-row">
-      <button type="button" class="code-link" data-status="${esc(code)}">${esc(code)}</button>
-      <div class="code-bar"><span style="width:${pct}%"></span></div>
-      <span class="code-count">${count}</span>
+  const entries = Object.entries(codes || {}).sort((a, b) => parseInt(a[0]) - parseInt(b[0]));
+  if (!entries.length) { setInner('status-code-bars', '<p class="no-data">No status codes in range.</p>'); return; }
+  const max = Math.max(1, ...entries.map(([, n]) => n));
+  const el = $('status-code-bars');
+  if (!el) return;
+  el.innerHTML = entries.map(([code, count]) => {
+    const pct = Math.max(2, Math.round((count / max) * 100));
+    return `<div class="code-bar-row" data-code="${esc(code)}">
+      ${statusPill(code)}
+      <div class="code-bar-track"><span class="code-bar-fill" style="width:${pct}%"></span></div>
+      <span class="code-bar-count">${fmtNum(count)}</span>
     </div>`;
   }).join('');
-  document.querySelectorAll('.code-link').forEach(btn => {
-    btn.addEventListener('click', () => navigateToRequests({ status: btn.dataset.status }));
+  el.querySelectorAll('[data-code]').forEach(row =>
+    row.addEventListener('click', () => navigateToRequests({ status: row.dataset.code })));
+}
+
+/* ─── KPI cards ──────────────────────────────────────────────────────────── */
+function renderKPIs(data) {
+  const cards = [
+    { label: 'Requests',        value: fmtNum(data.total_requests),         accent: 'accent-primary', tone: 'val-primary',  filter: {},                           nav: 'requests' },
+    { label: 'Unique IPs',      value: fmtNum(data.unique_ips),             accent: '',               tone: '',             filter: {},                           nav: 'clients'  },
+    { label: 'Suspicious',      value: fmtNum(data.suspicious_requests),    accent: 'accent-warning', tone: 'val-warning',  filter: { suspicious: 'true' },       nav: 'requests' },
+    { label: 'Blocked',         value: fmtNum(data.blocked ?? data.active_decisions), accent: 'accent-danger', tone: 'val-danger', filter: {},               nav: 'crowdsec' },
+    { label: '4xx / 5xx',       value: `${fmtNum(data.count_4xx)} / ${fmtNum(data.count_5xx)}`, accent: 'accent-info', tone: 'val-info', filter: { status_class: '4xx' }, nav: 'requests' },
+    { label: 'Avg latency',     value: `${data.avg_duration_ms ?? '—'} ms`, accent: '',               tone: '',             filter: null,                         nav: null       },
+  ];
+  const el = $('kpi-cards');
+  if (!el) return;
+  el.innerHTML = cards.map(c => `
+    <button type="button" class="stat-card${c.nav ? '' : ''}" data-kpi-nav="${c.nav || ''}" data-kpi-filter='${esc(JSON.stringify(c.filter || {}))}'>
+      <span class="stat-accent ${c.accent}"></span>
+      <div class="stat-header">
+        <span class="stat-label">${c.label}</span>
+        ${c.nav ? `<svg class="stat-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>` : ''}
+      </div>
+      <div class="stat-value ${c.tone}">${c.value}</div>
+      <div class="stat-hint">${c.nav ? 'Drill down' : ''}</div>
+    </button>`).join('');
+  el.querySelectorAll('[data-kpi-nav]').forEach(btn => {
+    if (!btn.dataset.kpiNav) return;
+    btn.addEventListener('click', () => {
+      const nav = btn.dataset.kpiNav;
+      const filter = JSON.parse(btn.dataset.kpiFilter || '{}');
+      if (nav === 'requests' && Object.keys(filter).length) { navigateToRequests(filter); }
+      else goToView(nav);
+    });
   });
 }
 
-function linkIP(ip) {
-  return `<button type="button" class="link-btn" data-ip="${esc(ip)}">${esc(ip)}</button>`;
-}
-
-function linkHost(host) {
-  return `<button type="button" class="link-btn" data-host="${esc(host)}">${esc(host)}</button>`;
-}
-
-function linkPath(path) {
-  return `<button type="button" class="link-btn" data-path="${esc(path)}">${esc(path)}</button>`;
-}
-
-function riskBadge(c) {
-  return `<button type="button" class="link-btn risk-badge ${riskClass(c.risk)}" data-risk='${esc(JSON.stringify(c.risk_reasons || []))}' data-risk-label="${esc(c.risk)}">${esc(c.risk)}</button>`;
-}
-
-function bindTableLinks(root) {
-  root.querySelectorAll('[data-ip]').forEach(el => el.addEventListener('click', () => goToClient(el.dataset.ip)));
-  root.querySelectorAll('[data-host]').forEach(el => el.addEventListener('click', () => showHostDetail(el.dataset.host)));
-  root.querySelectorAll('[data-path]').forEach(el => el.addEventListener('click', () => showPathDetail(el.dataset.path)));
-  root.querySelectorAll('[data-risk]').forEach(el => el.addEventListener('click', () => {
-    let reasons = [];
-    try { reasons = JSON.parse(el.dataset.risk); } catch (_) {}
-    const body = reasons.length
-      ? '<ul class="list-disc pl-5">' + reasons.map(r => `<li><strong>${esc(r.label)}</strong>${r.value != null ? `: ${r.value}` : ''}${r.threshold != null ? ` (threshold ${r.threshold})` : ''}${r.paths ? `<br>${r.paths.map(p => esc(p)).join(', ')}` : ''}</li>`).join('') + '</ul>'
-      : '<p>No detailed reasons available.</p>';
-    showModal('Risk: ' + el.dataset.riskLabel, body);
-  }));
-  root.querySelectorAll('[data-request-id]').forEach(el => el.addEventListener('click', () => showRequestDetail(JSON.parse(el.dataset.request))));
-}
-
-async function showHostDetail(host) {
-  const d = await api(`/api/hosts/${encodeURIComponent(host)}`);
-  showModal(`Host: ${host}`, `
-    <p>Requests: ${d.total_requests} · Unique IPs: ${d.unique_ips}</p>
-    <p>Status: ${Object.entries(d.status_breakdown || {}).map(([k,v]) => `${k}: ${v}`).join(', ') || '—'}</p>
-    <p class="mt-2"><button type="button" class="btn" id="host-explorer-btn">Show all requests for this host</button></p>
-    <h4 class="mt-3 font-medium">Top paths</h4>
-    ${tableHTML(['Path','Count'], (d.top_paths || []).slice(0,10).map(p => [esc(p.path), p.requests]))}
-    <h4 class="mt-3 font-medium">Suspicious paths</h4>
-    ${tableHTML(['Path','Count'], (d.suspicious_paths || []).map(p => [esc(p.path), p.requests]))}
-  `);
-  $('host-explorer-btn')?.addEventListener('click', () => { hideModal(); navigateToRequests({ host }); });
-}
-
-async function showPathDetail(path) {
-  const d = await api(`/api/paths/${encodeURIComponent(path)}`);
-  showModal(`Path: ${path}`, `
-    <p>Requests: ${d.total_requests} · Unique IPs: ${d.unique_ips} · Suspicious: ${d.suspicious ? 'yes' : 'no'}</p>
-    <p class="mt-2"><button type="button" class="btn" id="path-explorer-btn">Show all requests for this path</button></p>
-    <h4 class="mt-3 font-medium">Source IPs</h4>
-    ${tableHTML(['IP','Requests'], (d.source_ips || []).slice(0,15).map(x => [linkIP(x.ip), x.requests]))}
-  `);
-  bindTableLinks($('modal-body'));
-  $('path-explorer-btn')?.addEventListener('click', () => { hideModal(); navigateToRequests({ path }); });
-}
-
-function showRequestDetail(req) {
-  showModal('Request detail', `
-    <dl class="detail-dl">
-      <dt>Time</dt><dd>${fmtTime(req.ts)}</dd>
-      <dt>IP</dt><dd>${esc(req.client_ip)}</dd>
-      <dt>Method</dt><dd>${esc(req.method)}</dd>
-      <dt>Host</dt><dd>${esc(req.host)}</dd>
-      <dt>Path</dt><dd><code>${esc(req.path)}</code></dd>
-      <dt>Status</dt><dd>${req.status} (${esc(req.status_class)})</dd>
-      <dt>Duration</dt><dd>${req.duration_ms != null ? req.duration_ms + ' ms' : '—'}</dd>
-      <dt>Suspicious</dt><dd>${req.suspicious ? 'yes' : 'no'}</dd>
-    </dl>`);
-}
-
+/* ─── Load functions ─────────────────────────────────────────────────────── */
 async function loadOverview() {
   const [overview, series, clients, paths, decisions, statusCodes] = await Promise.all([
     api('/api/overview'),
     api('/api/traffic/timeseries'),
     api('/api/clients'),
     api('/api/suspicious'),
-    fetch('/api/crowdsec/decisions?active=true').then(r => r.json()),
+    fetch('/api/crowdsec/decisions?active=true').then(r => r.json()).catch(() => ({})),
     api('/api/status-codes'),
   ]);
 
-  $('empty-state').classList.toggle('hidden', !!overview.total_requests);
+  allClients = clients;
   renderKPIs(overview);
   renderStatusCodes(statusCodes.codes);
 
-  const labels = series.map(p => new Date(p.timestamp).toLocaleString());
-  upsertChart('chart-requests', 'line', labels, [{
-    label: 'Requests', data: series.map(p => p.requests), borderColor: '#34d399', tension: 0.2,
-  }]);
+  const labels = series.map(p => {
+    const d = new Date(p.timestamp);
+    return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  });
+
+  const canvas = $('chart-requests');
+  if (canvas) {
+    const ctx = canvas.getContext('2d');
+    const grad = makeGradient(ctx, canvas, 'var(--primary)', 0.35);
+    upsertChart('chart-requests', 'line', labels, [{
+      label: 'Requests',
+      data: series.map(p => p.requests),
+      borderColor: 'oklch(0.82 0.16 172)',
+      backgroundColor: grad,
+      fill: true,
+      borderWidth: 2,
+      tension: 0.3,
+    }], lineChartOptions());
+  }
+
   upsertChart('chart-status', 'doughnut', ['2xx','3xx','4xx','5xx'], [{
     data: [overview.count_2xx, overview.count_3xx, overview.count_4xx, overview.count_5xx],
-    backgroundColor: ['#10b981','#3b82f6','#f59e0b','#ef4444'],
-  }]);
+    backgroundColor: ['oklch(0.79 0.16 160)','oklch(0.72 0.13 250)','oklch(0.82 0.15 78)','oklch(0.68 0.2 22)'],
+    borderColor: 'oklch(0.16 0.019 258)',
+    borderWidth: 2,
+  }], { plugins: { legend: { labels: { color: 'oklch(0.68 0.022 256)', font: { size: 11 } } } } });
 
   const suspicious = clients.filter(c => ['suspicious','elevated','CrowdSec decision'].includes(c.risk)).slice(0, 10);
-  $('top-suspicious-clients').innerHTML = tableHTML(
+  setInner('top-suspicious-clients', tableHTML(
     ['IP','Requests','404','Risk'],
-    suspicious.map(c => [linkIP(c.ip), c.requests, c.count_404, riskBadge(c)])
-  );
+    suspicious.map(c => [linkIP(c.ip), fmtNum(c.requests), c.count_404, riskBadge(c)])
+  ));
 
   const pathRows = (paths.suspicious_paths || []).slice(0, 10);
-  $('recent-suspicious-paths').innerHTML = tableHTML(
-    ['Path','Requests','Unique IPs','Last Seen'],
-    pathRows.map(p => [linkPath(p.path), p.requests, p.unique_ips, fmtTime(p.last_seen)])
-  );
+  setInner('recent-suspicious-paths', tableHTML(
+    ['Path','Requests','IPs','Last seen'],
+    pathRows.map(p => [linkPath(p.path), fmtNum(p.requests), p.unique_ips, `<span class="text-mono-muted">${fmtTime(p.last_seen)}</span>`])
+  ));
 
   const dec = (decisions.decisions || []).slice(0, 10);
-  $('recent-decisions').innerHTML = tableHTML(
-    ['IP/Scope','Action','Reason','Origin','Remaining'],
-    dec.map(d => [d.value, d.action, d.reason, d.origin, fmtTime(d.expiration)])
-  );
-  bindTableLinks($('view-overview'));
+  setInner('recent-decisions', tableHTML(
+    ['IP / Scope','Action','Reason','Origin','Expires'],
+    dec.map(d => [
+      `<span class="text-mono">${esc(d.value)}</span>`,
+      `<span class="text-err">${esc(d.action)}</span>`,
+      `<span class="text-mono-muted">${esc(d.reason)}</span>`,
+      `<span class="text-mono-muted">${esc(d.origin)}</span>`,
+      `<span class="text-mono-muted">${fmtTime(d.expiration)}</span>`,
+    ])
+  ));
 }
 
 async function loadTraffic() {
@@ -354,213 +586,403 @@ async function loadTraffic() {
     api('/api/hosts'),
     api('/api/overview'),
   ]);
-  const labels = series.map(p => new Date(p.timestamp).toLocaleString());
-  upsertChart('chart-traffic-detail', 'line', labels, [
-    { label: 'Requests', data: series.map(p => p.requests), borderColor: '#34d399', tension: 0.2 },
-    { label: '4xx', data: series.map(p => p.count_4xx), borderColor: '#f59e0b', tension: 0.2 },
-    { label: '5xx', data: series.map(p => p.count_5xx), borderColor: '#ef4444', tension: 0.2 },
-  ]);
-  $('hosts-table').innerHTML = tableHTML(
-    ['Host','Requests','Unique IPs','4xx','5xx'],
-    hosts.map(h => [linkHost(h.host), h.requests, h.unique_ips, h.count_4xx, h.count_5xx])
-  );
-  const codes = Object.entries(overview.top_error_codes || {}).sort((a,b)=>b[1]-a[1]);
-  $('error-codes').innerHTML = tableHTML(['Code','Count'], codes.map(([c,n]) => [`<button type="button" class="link-btn" data-status="${c}">${c}</button>`, n]));
-  bindTableLinks($('view-traffic'));
-  $('view-traffic').querySelectorAll('[data-status]').forEach(el => {
-    el.addEventListener('click', () => navigateToRequests({ status: el.dataset.status }));
+  const labels = series.map(p => {
+    const d = new Date(p.timestamp);
+    return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
   });
+
+  const canvas = $('chart-traffic-detail');
+  if (canvas) {
+    const ctx = canvas.getContext('2d');
+    upsertChart('chart-traffic-detail', 'line', labels, [
+      { label: 'Requests', data: series.map(p => p.requests), borderColor: 'oklch(0.82 0.16 172)', backgroundColor: makeGradient(ctx, canvas, 'oklch(0.82 0.16 172)', 0.25), fill: true, borderWidth: 2, tension: 0.3 },
+      { label: '4xx',      data: series.map(p => p.count_4xx), borderColor: 'oklch(0.82 0.15 78)', backgroundColor: 'transparent', borderWidth: 1.6, tension: 0.3 },
+      { label: '5xx',      data: series.map(p => p.count_5xx), borderColor: 'oklch(0.68 0.2 22)',  backgroundColor: 'transparent', borderWidth: 1.6, tension: 0.3 },
+    ], lineChartOptions(true));
+  }
+
+  setInner('hosts-table', tableHTML(
+    ['Host','Requests','Unique IPs','4xx','5xx'],
+    hosts.map(h => [
+      linkHost(h.host),
+      fmtNum(h.requests),
+      h.unique_ips,
+      `<span class="text-warn">${fmtNum(h.count_4xx)}</span>`,
+      `<span class="text-err">${fmtNum(h.count_5xx)}</span>`,
+    ])
+  ));
+
+  const codes = Object.entries(overview.top_error_codes || {}).sort((a, b) => b[1] - a[1]);
+  const el = $('error-codes');
+  if (el) {
+    el.innerHTML = tableHTML(
+      ['Code','Count'],
+      codes.map(([c, n]) => [statusPill(c), fmtNum(n)]),
+      { onRowClick: true }
+    );
+    el.querySelectorAll('tr.clickable').forEach(tr =>
+      tr.addEventListener('click', () => navigateToRequests({ status: codes[+tr.dataset.row]?.[0] })));
+  }
 }
 
 function buildRequestQuery() {
   const params = new URLSearchParams();
-  params.set('range', currentRange());
+  params.set('range', currentRange);
   params.set('page', String(requestPage));
   params.set('limit', '100');
-  Object.entries(requestFilters).forEach(([k,v]) => { if (v) params.set(k, v); });
+  Object.entries(requestFilters).forEach(([k, v]) => { if (v) params.set(k, v); });
   return '/api/requests?' + params.toString();
 }
 
 async function loadRequests() {
   const data = await fetch(buildRequestQuery()).then(r => r.json());
-  $('request-summary').textContent = `${data.total} requests · page ${data.page} · ${data.limit} per page`;
-  const rows = (data.requests || []).map(r => [
-    `<button type="button" class="link-btn" data-request='${esc(JSON.stringify(r))}'>${fmtTime(r.ts)}</button>`,
-    linkIP(r.client_ip),
-    esc(r.method),
-    linkHost(r.host),
-    linkPath(r.path),
-    `<button type="button" class="link-btn" data-status="${r.status}">${r.status}</button>`,
-    r.duration_ms != null ? r.duration_ms + ' ms' : '—',
-    r.suspicious ? '<span class="risk-suspicious">yes</span>' : '—',
-  ]);
-  $('requests-table').innerHTML = tableHTML(
-    ['Time','IP','Method','Host','Path','Status','Duration','Risk'],
-    rows,
-    'request-row'
-  );
-  bindTableLinks($('requests-table'));
-  $('requests-table').querySelectorAll('[data-status]').forEach(el => {
-    el.addEventListener('click', () => navigateToRequests({ status: el.dataset.status }));
-  });
-  $('request-prev').disabled = requestPage <= 1;
-  $('request-next').disabled = data.page * data.limit >= data.total;
-}
+  const summary = $('request-summary');
+  if (summary) summary.textContent = `${fmtNum(data.total)} requests · page ${data.page} · ${data.limit} per page`;
 
-async function loadClientDetail(ip) {
-  const d = await api(`/api/clients/${encodeURIComponent(ip)}`);
-  $('client-detail-panel').classList.remove('hidden');
-  const reasons = (d.risk_reasons || []).map(r => `<li>${esc(r.label)}${r.value != null ? `: ${r.value}` : ''}</li>`).join('');
-  $('client-detail').innerHTML = `
-    <p class="mb-2"><strong>${esc(ip)}</strong> · ${d.total_requests} requests</p>
-    <p>Risk: <span class="${riskClass(d.risk)}">${esc(d.risk)}</span> (score ${d.risk_score ?? '—'})</p>
-    ${reasons ? `<ul class="list-disc pl-5 text-xs mt-2">${reasons}</ul>` : ''}
-    <p class="mt-3"><button type="button" class="btn" id="client-explorer-btn">Show all requests from this IP</button></p>
-    <h4 class="mt-3 font-medium text-sm">Top paths</h4>
-    ${tableHTML(['Path','Count'], (d.top_paths || []).slice(0,10).map(p => [esc(p.path), p.requests]))}
-    <h4 class="mt-3 font-medium text-sm">Methods</h4>
-    <p class="text-xs">${Object.entries(d.methods || {}).map(([m,n]) => `${m}: ${n}`).join(' · ') || '—'}</p>
-    <h4 class="mt-3 font-medium text-sm">Status breakdown</h4>
-    <p class="text-xs">${Object.entries(d.status_breakdown || {}).map(([k,v]) => `${k}: ${v}`).join(' · ') || '—'}</p>
-  `;
-  $('client-explorer-btn')?.addEventListener('click', () => navigateToRequests({ ip }));
+  const rows = (data.requests || []).map(r => [
+    `<button type="button" class="link-cell" data-req='${esc(JSON.stringify(r))}'>${fmtTime(r.ts)}</button>`,
+    `<span class="text-mono">${esc(r.client_ip)}</span>`,
+    `<span class="text-mono-muted">${esc(r.method)}</span>`,
+    `<span class="text-mono-muted">${esc(r.host)}</span>`,
+    `<span class="text-mono" style="max-width:18rem;display:inline-block;overflow:hidden;text-overflow:ellipsis">${esc(r.path)}</span>`,
+    statusPill(r.status),
+    `<span class="text-mono-muted">${r.duration_ms != null ? r.duration_ms + ' ms' : '—'}</span>`,
+    r.suspicious ? `<span class="text-err" style="font-size:0.65rem;text-transform:uppercase">suspicious</span>` : `<span class="text-mono-muted">—</span>`,
+  ]);
+
+  setInner('requests-table', tableHTML(
+    ['Time','IP','Method','Host','Path','Status','Duration','Risk'],
+    rows
+  ));
+
+  const prev = $('request-prev'); if (prev) prev.disabled = requestPage <= 1;
+  const next = $('request-next'); if (next) next.disabled = data.page * data.limit >= data.total;
 }
 
 async function loadClients() {
   const clients = await api('/api/clients');
-  $('clients-table').innerHTML = tableHTML(
-    ['IP','Requests','2xx','4xx','404','5xx','Paths','Peak RPM','Risk','CrowdSec'],
+  allClients = clients;
+
+  const sub = $('clients-subtitle');
+  if (sub) sub.textContent = `${clients.length} unique sources in range`;
+
+  setInner('clients-table', tableHTML(
+    ['IP','Requests','2xx','4xx','404','5xx','Paths','Peak rpm','Risk','CrowdSec'],
     clients.map(c => [
-      linkIP(c.ip), c.requests, c.success_2xx, c.count_4xx, c.count_404, c.count_5xx,
-      c.unique_paths, c.peak_rpm?.toFixed(1) ?? '0', riskBadge(c), c.crowdsec_status
+      linkIP(c.ip),
+      fmtNum(c.requests),
+      `<span class="text-ok">${c.success_2xx}</span>`,
+      `<span class="text-warn">${c.count_4xx}</span>`,
+      c.count_404,
+      `<span class="text-err">${c.count_5xx}</span>`,
+      c.unique_paths,
+      (c.peak_rpm ?? 0).toFixed(1),
+      riskBadge(c),
+      `<span class="text-mono-muted">${esc(c.crowdsec_status || '—')}</span>`,
     ])
-  );
-  bindTableLinks($('clients-table'));
-  if (selectedClientIP) await loadClientDetail(selectedClientIP);
+  ));
+
+  if (selectedClientIP) {
+    const c = clients.find(x => x.ip === selectedClientIP);
+    if (c) renderClientPanel(c);
+  }
+}
+
+function renderClientPanel(c) {
+  const ipEl = $('client-detail-ip');
+  if (ipEl) ipEl.textContent = c.ip;
+  const panel = $('client-detail-panel');
+  if (!panel) return;
+  panel.innerHTML = `
+    ${clientDetailHTML(c)}
+    <button class="btn-full" id="client-all-requests-btn">Show all requests from this IP</button>`;
+  $('client-all-requests-btn')?.addEventListener('click', () => navigateToRequests({ ip: c.ip }));
+  bindTableLinks(panel);
+  panel.querySelectorAll('[data-nav-requests]').forEach(el =>
+    el.addEventListener('click', () => navigateToRequests(JSON.parse(el.dataset.navRequests))));
+  panel.querySelectorAll('[data-push-modal]').forEach(el =>
+    el.addEventListener('click', () => {
+      if (el.dataset.pushModal === 'risk') {
+        const reasons = JSON.parse(el.dataset.riskReasons || '[]');
+        openModal(`Risk · ${el.dataset.riskLabel || ''}`, riskDetailHTML(reasons));
+      }
+    }));
 }
 
 async function loadSuspicious() {
   const data = await api('/api/suspicious');
-  $('high-rate-ips').innerHTML = tableHTML(['IP','Requests','Peak RPM','Risk'],
-    (data.high_rate_ips || []).slice(0,20).map(c => [linkIP(c.ip), c.requests, c.peak_rpm?.toFixed(1), riskBadge(c)]));
-  $('high-404-ips').innerHTML = tableHTML(['IP','404s','Requests'],
-    (data.high_404_ips || []).slice(0,20).map(c => [linkIP(c.ip), c.count_404, c.requests]));
-  $('suspicious-paths').innerHTML = tableHTML(['Path','Requests','Unique IPs','Top IP','Last Seen'],
-    (data.suspicious_paths || []).map(p => [linkPath(p.path), p.requests, p.unique_ips, linkIP(p.top_ip), fmtTime(p.last_seen)]));
-  $('flood-labels').innerHTML = tableHTML(['IP','Labels','Peak RPM'],
-    (data.flood_labels || []).map(f => [linkIP(f.ip), f.labels.join(', '), f.peak_rpm?.toFixed(1)]));
-  bindTableLinks($('view-suspicious'));
+  setInner('high-rate-ips', tableHTML(
+    ['IP','Requests','Peak rpm','Risk'],
+    (data.high_rate_ips || []).slice(0, 20).map(c => [
+      linkIP(c.ip), fmtNum(c.requests),
+      `<span class="text-warn">${(c.peak_rpm ?? 0).toFixed(1)}</span>`,
+      riskBadge(c),
+    ])
+  ));
+  setInner('high-404-ips', tableHTML(
+    ['IP','404s','Requests'],
+    (data.high_404_ips || []).slice(0, 20).map(c => [
+      linkIP(c.ip),
+      `<span class="text-err">${fmtNum(c.count_404)}</span>`,
+      fmtNum(c.requests),
+    ])
+  ));
+  setInner('suspicious-paths', tableHTML(
+    ['Path','Requests','Unique IPs','Top IP','Last seen'],
+    (data.suspicious_paths || []).map(p => [
+      linkPath(p.path),
+      fmtNum(p.requests),
+      p.unique_ips,
+      `<span class="text-mono">${esc(p.top_ip)}</span>`,
+      `<span class="text-mono-muted">${fmtTime(p.last_seen)}</span>`,
+    ])
+  ));
+  setInner('flood-labels', tableHTML(
+    ['IP','Labels','Peak rpm'],
+    (data.flood_labels || []).map(f => [
+      `<span class="text-mono">${esc(f.ip)}</span>`,
+      `<span style="display:flex;gap:0.375rem;flex-wrap:wrap">${(f.labels || []).map(l => `<span class="label-tag">${esc(l)}</span>`).join('')}</span>`,
+      (f.peak_rpm ?? 0).toFixed(1),
+    ])
+  ));
 }
 
 async function loadCrowdSec() {
-  const [active, all, metrics, status] = await Promise.all([
-    fetch('/api/crowdsec/decisions?active=true').then(r => r.json()),
-    fetch('/api/crowdsec/decisions?active=false').then(r => r.json()),
-    fetch('/api/crowdsec/metrics').then(r => r.ok ? r.json() : {}).catch(() => ({})),
-    fetch('/api/status').then(r => r.json()),
+  const [active, all, status] = await Promise.all([
+    fetch('/api/crowdsec/decisions?active=true').then(r => r.json()).catch(() => ({})),
+    fetch('/api/crowdsec/decisions?active=false').then(r => r.json()).catch(() => ({})),
+    fetch('/api/status').then(r => r.json()).catch(() => ({})),
   ]);
-  $('enforcement-note').textContent = (active.enforcement || status.enforcement) + ' — ' + (active.note || status.enforcement_note || '');
 
-  const parsed = status.crowdsec_parsed_lines ?? metrics.parsed_lines;
-  const unparsed = status.crowdsec_unparsed_lines ?? metrics.unparsed_lines;
-  const acq = status.crowdsec_acquisition_lines ?? metrics.acquisition_lines;
-  const parsePct = parsed != null && acq ? Math.round((parsed / acq) * 100) : null;
+  const metrics = await fetch('/api/crowdsec/metrics').then(r => r.ok ? r.json() : {}).catch(() => ({}));
 
-  $('cs-kpis').innerHTML = [
-    ['Enforcement', active.enforcement || status.enforcement],
-    ['Version', status.crowdsec_version || metrics.version || '—'],
-    ['Active decisions', status.crowdsec_active_decisions ?? (active.decisions || []).length],
-    ['Active alerts', status.crowdsec_active_alerts ?? '—'],
-  ].map(([k,v]) => `<div class="card"><div class="text-xs text-slate-400">${k}</div><div class="text-xl mt-1">${v ?? '—'}</div></div>`).join('');
+  const parsed    = status.crowdsec_parsed_lines   ?? metrics.parsed_lines;
+  const unparsed  = status.crowdsec_unparsed_lines ?? metrics.unparsed_lines;
+  const acq       = status.crowdsec_acquisition_lines ?? metrics.acquisition_lines;
+  const parsePct  = parsed != null && acq ? Math.round((parsed / acq) * 100) : null;
 
-  $('cs-acquisition').innerHTML = `
-    <p>Lines read: <strong>${acq ?? '—'}</strong></p>
-    <p>Parsed: <strong>${parsed ?? '—'}</strong> · Unparsed: <strong>${unparsed ?? '—'}</strong>${parsePct != null ? ` · Parse success: <strong>${parsePct}%</strong>` : ''}</p>
-    ${!status.crowdsec_metrics_healthy ? `<p class="text-red-300 mt-2">Metrics error: ${esc(status.crowdsec_metrics_error || metrics.error || 'unavailable')}</p>` : ''}
-  `;
+  // KPIs
+  const csKpis = $('cs-kpis');
+  if (csKpis) {
+    const kpis = [
+      { label: 'Enforcement', value: active.enforcement || status.enforcement || '—', accent: 'accent-primary', tone: 'val-primary' },
+      { label: 'Version',     value: status.crowdsec_version || metrics.version || '—', accent: '', tone: '' },
+      { label: 'Active decisions', value: fmtNum(status.crowdsec_active_decisions ?? (active.decisions || []).length), accent: 'accent-danger', tone: 'val-danger' },
+      { label: 'Active alerts', value: status.crowdsec_active_alerts ?? '—', accent: 'accent-warning', tone: 'val-warning' },
+    ];
+    csKpis.innerHTML = kpis.map(k => `
+      <div class="stat-card">
+        <span class="stat-accent ${k.accent}"></span>
+        <div class="stat-label">${k.label}</div>
+        <div class="stat-value ${k.tone}">${k.value}</div>
+      </div>`).join('');
+  }
 
+  // Acquisition
+  const csAcq = $('cs-acquisition');
+  if (csAcq) {
+    csAcq.innerHTML = `
+      <div class="acq-grid">
+        <div class="acq-card"><div class="alabel">Lines read</div><div class="avalue">${fmtNum(acq)}</div></div>
+        <div class="acq-card"><div class="alabel">Parsed</div><div class="avalue">${fmtNum(parsed)}</div></div>
+        <div class="acq-card"><div class="alabel">Unparsed</div><div class="avalue">${fmtNum(unparsed)}</div></div>
+      </div>
+      ${parsePct != null ? `
+        <div class="parse-pct-row"><span>Parse success</span><span class="pct">${parsePct}%</span></div>
+        <div class="parse-pct-track"><div class="parse-pct-fill" style="width:${parsePct}%"></div></div>
+      ` : ''}
+      ${!status.crowdsec_metrics_healthy ? `<p class="text-err" style="margin-top:0.75rem">Metrics error: ${esc(status.crowdsec_metrics_error || metrics.error || 'unavailable')}</p>` : ''}`;
+  }
+
+  // Bouncers
   const bouncers = status.crowdsec_bouncers || metrics.bouncers || [];
-  $('cs-bouncers').innerHTML = bouncers.length
-    ? tableHTML(['Name','Type','Last pull'], bouncers.map(b => [b.name || b.Name || '—', b.type || b.Type || '—', b.last_pull || b.LastPull || '—']))
-    : '<p class="text-slate-500 text-sm">No bouncer data (metrics/LAPI may be unavailable).</p>';
+  setInner('cs-bouncers', bouncers.length
+    ? tableHTML(['Name','Type','Last pull'],
+        bouncers.map(b => [
+          `<span class="text-mono">${esc(b.name || '—')}</span>`,
+          `<span class="text-mono-muted">${esc(b.type || '—')}</span>`,
+          `<span class="text-mono-muted">${fmtTime(b.last_pull)}</span>`,
+        ]))
+    : `<p class="no-data">No bouncer data (metrics/LAPI may be unavailable).</p>`);
 
-  const decRow = d => [d.value, d.scope, d.action, d.reason, d.origin, fmtTime(d.first_seen), fmtTime(d.expiration)];
-  $('active-decisions').innerHTML = tableHTML(
-    ['Value','Scope','Action','Reason','Origin','First Seen','Expires'],
+  // Enforcement note
+  const noteEl = $('enforcement-note');
+  const note = (active.enforcement || status.enforcement || '') + ' — ' + (active.note || status.enforcement_note || '');
+  if (noteEl && note.trim() !== ' — ') {
+    noteEl.textContent = note;
+    noteEl.style.display = '';
+  }
+
+  // Active decisions
+  const decRow = d => [
+    `<span class="text-mono">${esc(d.value)}</span>`,
+    `<span class="text-mono-muted">${esc(d.scope)}</span>`,
+    `<span class="text-err">${esc(d.action)}</span>`,
+    `<span class="text-mono-muted">${esc(d.reason)}</span>`,
+    `<span class="text-mono-muted">${esc(d.origin)}</span>`,
+    `<span class="text-mono-muted">${fmtTime(d.first_seen)}</span>`,
+    `<span class="text-warn">${fmtTime(d.expiration)}</span>`,
+  ];
+  setInner('active-decisions', tableHTML(
+    ['Value','Scope','Action','Reason','Origin','First seen','Expires'],
     (active.decisions || []).map(decRow)
-  );
-  $('all-decisions').innerHTML = tableHTML(
-    ['Value','Action','Reason','Active','Last Seen'],
-    (all.decisions || []).slice(0,50).map(d => [d.value, d.action, d.reason, d.active ? 'yes' : 'no', fmtTime(d.last_seen)])
-  );
+  ));
+
+  // All decisions
+  setInner('all-decisions', tableHTML(
+    ['Value','Action','Reason','Active','Last seen'],
+    (all.decisions || []).slice(0, 50).map(d => [
+      `<span class="text-mono">${esc(d.value)}</span>`,
+      `<span class="text-mono-muted">${esc(d.action)}</span>`,
+      `<span class="text-mono-muted">${esc(d.reason)}</span>`,
+      d.active ? `<span class="text-ok">yes</span>` : `<span class="text-muted">no</span>`,
+      `<span class="text-mono-muted">${fmtTime(d.last_seen)}</span>`,
+    ])
+  ));
 }
 
+/* ─── Refresh ────────────────────────────────────────────────────────────── */
 async function refresh() {
-  setLoading(true);
-  $('error-state').classList.add('hidden');
+  const ri = $('refresh-indicator');
+  if (ri) ri.classList.add('spinning');
+  $('error-banner').style.display = 'none';
   try {
     await loadStatus();
-    if (currentView === 'overview') await loadOverview();
-    if (currentView === 'traffic') await loadTraffic();
-    if (currentView === 'requests') await loadRequests();
-    if (currentView === 'clients') await loadClients();
+    if (currentView === 'overview')   await loadOverview();
+    if (currentView === 'traffic')    await loadTraffic();
+    if (currentView === 'requests')   await loadRequests();
+    if (currentView === 'clients')    await loadClients();
     if (currentView === 'suspicious') await loadSuspicious();
-    if (currentView === 'crowdsec') await loadCrowdSec();
+    if (currentView === 'crowdsec')   await loadCrowdSec();
   } catch (e) {
-    $('error-state').textContent = 'Failed to load dashboard data: ' + e.message;
-    $('error-state').classList.remove('hidden');
+    const banner = $('error-banner');
+    if (banner) { banner.textContent = 'Failed to load dashboard data: ' + e.message; banner.style.display = ''; }
   } finally {
-    setLoading(false);
+    if (ri) ri.classList.remove('spinning');
   }
 }
 
-function initNav() {
-  $('nav').innerHTML = views.map(v =>
-    `<button class="nav-btn" data-view="${v}">${v[0].toUpperCase()+v.slice(1)}</button>`
-  ).join('');
-  $('nav').addEventListener('click', e => {
-    const btn = e.target.closest('[data-view]');
-    if (!btn) return;
+/* ─── Init ───────────────────────────────────────────────────────────────── */
+// Sidebar nav
+document.querySelectorAll('.nav-item').forEach(btn => {
+  btn.addEventListener('click', () => {
     if (btn.dataset.view !== 'clients') selectedClientIP = null;
+    // Close mobile sidebar
+    $('sidebar').classList.remove('mobile-open');
+    $('sidebar-backdrop').classList.remove('visible');
     goToView(btn.dataset.view);
   });
-}
-
-$('range-select').addEventListener('change', () => { updateHash(); refresh(); });
-$('modal-close').addEventListener('click', hideModal);
-$('modal-backdrop').addEventListener('click', e => { if (e.target === $('modal-backdrop')) hideModal(); });
-
-document.querySelectorAll('[data-status-key]').forEach(el => {
-  el.addEventListener('click', () => statusDiagnostic(el.dataset.statusKey));
 });
 
-$('request-search-btn').addEventListener('click', () => {
-  const form = $('request-filters');
+// Range tabs
+document.querySelectorAll('.range-tab').forEach(btn =>
+  btn.addEventListener('click', () => setRange(btn.dataset.range)));
+
+// Health pills
+document.querySelectorAll('[data-status-key]').forEach(el =>
+  el.addEventListener('click', () => {
+    const key = el.dataset.statusKey;
+    if (!lastStatus) return;
+    if (key === 'logs') openModal('Traefik Logs', `
+      <dl class="detail-dl">
+        <dt>Healthy</dt><dd>${lastStatus.logs_healthy ? '<span class="text-ok">yes</span>' : '<span class="text-err">no</span>'}</dd>
+        <dt>Last event</dt><dd>${fmtTime(lastStatus.last_log_event)}</dd>
+      </dl>`);
+    if (key === 'lapi') openModal('CrowdSec LAPI', `
+      <dl class="detail-dl">
+        <dt>Healthy</dt><dd>${lastStatus.crowdsec_lapi_healthy ? '<span class="text-ok">yes</span>' : '<span class="text-err">no</span>'}</dd>
+        <dt>Version</dt><dd>${esc(lastStatus.crowdsec_version || '—')}</dd>
+        <dt>Active decisions</dt><dd>${lastStatus.crowdsec_active_decisions ?? '—'}</dd>
+        <dt>Error</dt><dd>${esc(lastStatus.crowdsec_lapi_error || 'none')}</dd>
+        <dt>Last OK</dt><dd>${fmtTime(lastStatus.crowdsec_lapi_last_ok)}</dd>
+        <dt>Last sync</dt><dd>${fmtTime(lastStatus.last_decision_sync)}</dd>
+      </dl>`);
+    if (key === 'metrics') openModal('CrowdSec Metrics', `
+      <dl class="detail-dl">
+        <dt>Healthy</dt><dd>${lastStatus.crowdsec_metrics_healthy ? '<span class="text-ok">yes</span>' : '<span class="text-err">no</span>'}</dd>
+        <dt>Lines read</dt><dd>${lastStatus.crowdsec_acquisition_lines ?? '—'}</dd>
+        <dt>Parsed</dt><dd>${lastStatus.crowdsec_parsed_lines ?? '—'}</dd>
+        <dt>Unparsed</dt><dd>${lastStatus.crowdsec_unparsed_lines ?? '—'}</dd>
+        <dt>Error</dt><dd>${esc(lastStatus.crowdsec_metrics_error || 'none')}</dd>
+        <dt>Last OK</dt><dd>${fmtTime(lastStatus.crowdsec_metrics_last_ok)}</dd>
+      </dl>`);
+  }));
+
+// Modal controls
+$('modal-close')?.addEventListener('click', closeModal);
+$('modal-dim')?.addEventListener('click', closeModal);
+$('modal-back')?.addEventListener('click', () => {
+  if (modalTrail.length > 1) { modalTrail.pop(); renderModal(); }
+});
+
+// Clients table row click
+document.addEventListener('click', e => {
+  const tr = e.target.closest('#clients-table tr.clickable');
+  if (tr) {
+    const ip = tr.querySelector('[data-ip]')?.dataset.ip;
+    if (ip) {
+      selectedClientIP = ip;
+      const c = allClients.find(x => x.ip === ip);
+      if (c) { renderClientPanel(c); updateHash(); }
+    }
+  }
+});
+
+// Request explorer form
+$('request-search-btn')?.addEventListener('click', () => {
+  const form = $('view-requests');
   requestFilters = {};
   ['ip','host','method','path','status','status_class','search'].forEach(name => {
-    const v = form.elements[name].value.trim();
+    const v = form.querySelector(`[name="${name}"]`)?.value.trim();
     if (v) requestFilters[name] = v;
   });
-  if (form.elements.suspicious.checked) requestFilters.suspicious = 'true';
+  if (form.querySelector('[name="suspicious"]')?.checked) requestFilters.suspicious = 'true';
   requestPage = 1;
   updateHash();
   refresh();
 });
 
-$('request-clear-btn').addEventListener('click', () => {
+$('request-clear-btn')?.addEventListener('click', () => {
   requestFilters = {};
   requestPage = 1;
-  $('request-filters').reset();
+  ['ip','host','method','path','status','search'].forEach(name => {
+    const el = $('view-requests')?.querySelector(`[name="${name}"]`);
+    if (el) el.value = '';
+  });
+  const sc = $('view-requests')?.querySelector('[name="status_class"]');
+  if (sc) sc.value = '';
+  const susp = $('view-requests')?.querySelector('[name="suspicious"]');
+  if (susp) susp.checked = false;
   updateHash();
   refresh();
 });
 
-$('request-prev').addEventListener('click', () => { if (requestPage > 1) { requestPage--; updateHash(); refresh(); } });
-$('request-next').addEventListener('click', () => { requestPage++; updateHash(); refresh(); });
+$('request-prev')?.addEventListener('click', () => {
+  if (requestPage > 1) { requestPage--; updateHash(); refresh(); }
+});
+$('request-next')?.addEventListener('click', () => {
+  requestPage++; updateHash(); refresh();
+});
 
+// Mobile menu
+$('mobile-menu-btn')?.addEventListener('click', () => {
+  $('sidebar').classList.toggle('mobile-open');
+  $('sidebar-backdrop').classList.toggle('visible');
+});
+$('sidebar-backdrop')?.addEventListener('click', () => {
+  $('sidebar').classList.remove('mobile-open');
+  $('sidebar-backdrop').classList.remove('visible');
+});
+
+// Browser back/forward
 window.addEventListener('popstate', () => { applyHashState(); refresh(); });
 
-initNav();
+// Keyboard: Escape closes modal
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') closeModal();
+});
+
+// Boot
 applyHashState();
 refresh();
-setInterval(refresh, 30000);
+refreshTimer = setInterval(refresh, 30000);

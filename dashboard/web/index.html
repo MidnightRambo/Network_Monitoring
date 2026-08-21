@@ -3,141 +3,334 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Security Dashboard</title>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <title>Security Cockpit</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <link rel="stylesheet" href="styles.css">
 </head>
-<body class="bg-slate-950 text-slate-100 min-h-screen">
-  <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur sticky top-0 z-10">
-    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+<body>
+
+<!-- Mobile sidebar backdrop -->
+<div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+<div class="layout">
+  <!-- Sidebar -->
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-brand">
+      <div class="sidebar-brand-icon">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+      </div>
       <div>
-        <h1 class="text-lg font-semibold tracking-tight">Homeserver Security Dashboard</h1>
-        <p class="text-xs text-slate-400">Traefik traffic & CrowdSec detection (local only)</p>
+        <div class="sidebar-brand-title">Security Cockpit</div>
+        <div class="sidebar-brand-sub">Traefik + CrowdSec</div>
       </div>
-      <nav class="flex flex-wrap gap-2 text-sm" id="nav"></nav>
-    </div>
-    <div class="max-w-7xl mx-auto px-4 pb-2 flex flex-wrap gap-3 text-xs" id="status-bar">
-      <button type="button" class="pill" id="status-logs" data-status-key="logs">Logs: …</button>
-      <button type="button" class="pill" id="status-cs" data-status-key="lapi">CrowdSec LAPI: …</button>
-      <button type="button" class="pill" id="status-metrics" data-status-key="metrics">CrowdSec Metrics: …</button>
-      <span class="pill" id="status-updated">Updated: …</span>
-    </div>
-  </header>
-
-  <main class="max-w-7xl mx-auto px-4 py-6">
-    <div class="flex flex-wrap items-center gap-3 mb-6">
-      <label class="text-sm text-slate-400">Range</label>
-      <select id="range-select" class="bg-slate-900 border border-slate-700 rounded px-3 py-1.5 text-sm">
-        <option value="1h">1 hour</option>
-        <option value="24h" selected>24 hours</option>
-        <option value="7d">7 days</option>
-        <option value="30d">30 days</option>
-      </select>
     </div>
 
-    <section id="view-overview" class="view">
-      <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mb-6" id="kpi-cards"></div>
-      <div class="grid lg:grid-cols-2 gap-6 mb-6">
-        <div class="card"><h2 class="card-title">Requests over time</h2><canvas id="chart-requests" height="120"></canvas></div>
-        <div class="card"><h2 class="card-title">HTTP status breakdown</h2><canvas id="chart-status" height="120"></canvas></div>
+    <nav class="sidebar-nav" id="sidebar-nav">
+      <div class="nav-group">
+        <div class="nav-group-label">Monitoring</div>
+        <button class="nav-item" data-view="overview">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <span>Overview</span>
+        </button>
+        <button class="nav-item" data-view="traffic">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1M2 12c.6.5 1.2 1 2.5 1C7 13 7 11 9.5 11c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1M2 18c.6.5 1.2 1 2.5 1C7 19 7 17 9.5 17c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/></svg>
+          <span>Traffic</span>
+        </button>
+        <button class="nav-item" data-view="requests">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21h12a2 2 0 0 0 2-2v-2H10v2a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v3h4"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M15 8h-5M15 12h-5"/></svg>
+          <span>Requests</span>
+        </button>
       </div>
-      <div class="card mb-6"><h2 class="card-title">Status code distribution</h2><div id="status-code-table" class="table-wrap"></div></div>
-      <div class="grid lg:grid-cols-2 gap-6">
-        <div class="card"><h2 class="card-title">Top suspicious clients</h2><div id="top-suspicious-clients" class="table-wrap"></div></div>
-        <div class="card"><h2 class="card-title">Recent suspicious paths</h2><div id="recent-suspicious-paths" class="table-wrap"></div></div>
+      <div class="nav-group">
+        <div class="nav-group-label">Security</div>
+        <button class="nav-item" data-view="clients">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>Clients</span>
+        </button>
+        <button class="nav-item" data-view="suspicious">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19.07 4.93A10 10 0 0 0 6.99 3.34"/><path d="M4 6h.01"/><path d="M2.29 9.62A10 10 0 1 0 21.31 8.35"/><path d="M16.24 7.76A6 6 0 1 0 8.23 16.67"/><line x1="12" y1="12" x2="22" y2="2"/></svg>
+          <span>Suspicious</span>
+        </button>
+        <button class="nav-item" data-view="crowdsec">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          <span>CrowdSec</span>
+        </button>
       </div>
-      <div class="card mt-6"><h2 class="card-title">Recent CrowdSec decisions</h2><div id="recent-decisions" class="table-wrap"></div></div>
-    </section>
+    </nav>
 
-    <section id="view-traffic" class="view hidden">
-      <div class="card mb-6"><h2 class="card-title">Traffic over time</h2><canvas id="chart-traffic-detail" height="140"></canvas></div>
-      <div class="card mb-6"><h2 class="card-title">Hosts / domains</h2><div id="hosts-table" class="table-wrap"></div></div>
-      <div class="card"><h2 class="card-title">Top error codes</h2><div id="error-codes" class="table-wrap"></div></div>
-    </section>
+    <div class="sidebar-footer">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+      <div>
+        <div class="sidebar-server-name">homeserver</div>
+        <div class="sidebar-server-sub" id="stream-label">live stream</div>
+      </div>
+    </div>
+  </aside>
 
-    <section id="view-requests" class="view hidden">
-      <div class="card mb-4">
-        <h2 class="card-title">Request Explorer</h2>
-        <form id="request-filters" class="grid md:grid-cols-4 gap-3 text-sm">
-          <label>IP <input name="ip" class="filter-input" placeholder="1.2.3.4"></label>
-          <label>Host <input name="host" class="filter-input" placeholder="example.com"></label>
-          <label>Method <input name="method" class="filter-input" placeholder="GET"></label>
-          <label>Path prefix <input name="path" class="filter-input" placeholder="/api"></label>
-          <label>Status <input name="status" class="filter-input" placeholder="404"></label>
-          <label>Status class
-            <select name="status_class" class="filter-input">
-              <option value="">Any</option>
-              <option value="2xx">2xx</option>
-              <option value="3xx">3xx</option>
-              <option value="4xx">4xx</option>
-              <option value="5xx">5xx</option>
-            </select>
-          </label>
-          <label>Search <input name="search" class="filter-input" placeholder="term"></label>
-          <label class="flex items-center gap-2 mt-6"><input type="checkbox" name="suspicious"> Suspicious only</label>
-        </form>
-        <div class="flex gap-2 mt-3">
-          <button type="button" id="request-search-btn" class="btn">Apply filters</button>
-          <button type="button" id="request-clear-btn" class="btn btn-muted">Clear</button>
+  <!-- Main -->
+  <div class="main-wrap">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <button class="mobile-menu-btn" id="mobile-menu-btn" aria-label="Open navigation">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+        <div class="topbar-breadcrumb">
+          <div class="topbar-crumbs">
+            <span>Sentinel</span>
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+            <span class="crumb-current" id="topbar-crumb">Overview</span>
+          </div>
+          <div class="topbar-page-title" id="topbar-title">Overview</div>
+        </div>
+        <div class="topbar-right">
+          <div class="health-pills">
+            <button class="health-pill" id="hp-logs" data-status-key="logs">
+              <span class="dot"></span><span>Logs</span>
+            </button>
+            <button class="health-pill" id="hp-lapi" data-status-key="lapi">
+              <span class="dot"></span><span>LAPI</span>
+            </button>
+            <button class="health-pill" id="hp-metrics" data-status-key="metrics">
+              <span class="dot"></span><span>Metrics</span>
+            </button>
+            <span class="topbar-sep"></span>
+          </div>
+          <div class="range-tabs" id="range-tabs">
+            <button class="range-tab" data-range="1h">1h</button>
+            <button class="range-tab active" data-range="24h">24h</button>
+            <button class="range-tab" data-range="7d">7d</button>
+            <button class="range-tab" data-range="30d">30d</button>
+          </div>
+          <span class="refresh-indicator" id="refresh-indicator">
+            <svg id="refresh-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+            <span id="refresh-time">—</span>
+          </span>
         </div>
       </div>
-      <div class="card">
-        <div class="flex justify-between items-center mb-3 text-sm text-slate-400">
-          <span id="request-summary">—</span>
-          <div class="flex gap-2">
-            <button type="button" id="request-prev" class="btn btn-muted">Prev</button>
-            <button type="button" id="request-next" class="btn btn-muted">Next</button>
+    </header>
+
+    <main class="content">
+      <div id="error-banner" class="error-banner" style="display:none;margin-bottom:1rem;"></div>
+
+      <!-- Overview -->
+      <section id="view-overview" class="view active">
+        <div class="vstack">
+          <div class="page-header">
+            <div class="page-header-title">Operations overview</div>
+            <div class="page-header-desc">Edge traffic, HTTP health and active threat signals. Select any metric or row to drill down.</div>
+          </div>
+          <div class="stat-grid stat-grid-6" id="kpi-cards"></div>
+          <div class="grid2 grid-17-1">
+            <div class="panel">
+              <div class="panel-header"><span class="panel-title">Requests over time</span><span class="panel-subtitle">Edge traffic volume</span></div>
+              <div class="panel-body"><canvas id="chart-requests" height="120"></canvas></div>
+            </div>
+            <div class="panel">
+              <div class="panel-header"><span class="panel-title">HTTP status breakdown</span></div>
+              <div class="panel-body"><canvas id="chart-status" height="120"></canvas></div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-header"><span class="panel-title">Status code distribution</span></div>
+            <div class="panel-body" id="status-code-bars"></div>
+          </div>
+          <div class="grid2">
+            <div class="panel">
+              <div class="panel-header"><span class="panel-title">Top suspicious clients</span></div>
+              <div class="panel-body"><div id="top-suspicious-clients"></div></div>
+            </div>
+            <div class="panel">
+              <div class="panel-header"><span class="panel-title">Recent suspicious paths</span></div>
+              <div class="panel-body"><div id="recent-suspicious-paths"></div></div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-header"><span class="panel-title">Recent CrowdSec decisions</span></div>
+            <div class="panel-body"><div id="recent-decisions"></div></div>
           </div>
         </div>
-        <div id="requests-table" class="table-wrap"></div>
-      </div>
-    </section>
+      </section>
 
-    <section id="view-clients" class="view hidden">
-      <div class="grid lg:grid-cols-3 gap-6">
-        <div class="card lg:col-span-2"><h2 class="card-title">Client IPs</h2><div id="clients-table" class="table-wrap"></div></div>
-        <div class="card hidden" id="client-detail-panel"><h2 class="card-title">IP detail</h2><div id="client-detail"></div></div>
-      </div>
-    </section>
+      <!-- Traffic -->
+      <section id="view-traffic" class="view">
+        <div class="vstack">
+          <div class="page-header">
+            <div class="page-header-title">Traffic analytics</div>
+            <div class="page-header-desc">Volume, error mix and per-host distribution across the reverse proxy.</div>
+          </div>
+          <div class="panel">
+            <div class="panel-header"><span class="panel-title">Traffic over time</span><span class="panel-subtitle">Requests, 4xx and 5xx</span></div>
+            <div class="panel-body"><canvas id="chart-traffic-detail" height="140"></canvas></div>
+          </div>
+          <div class="grid2 grid-16-1">
+            <div class="panel">
+              <div class="panel-header"><span class="panel-title">Hosts / domains</span></div>
+              <div class="panel-body"><div id="hosts-table"></div></div>
+            </div>
+            <div class="panel">
+              <div class="panel-header"><span class="panel-title">Top error codes</span></div>
+              <div class="panel-body"><div id="error-codes"></div></div>
+            </div>
+          </div>
+        </div>
+      </section>
 
-    <section id="view-suspicious" class="view hidden">
-      <div class="grid lg:grid-cols-2 gap-6">
-        <div class="card"><h2 class="card-title">High request rate</h2><div id="high-rate-ips" class="table-wrap"></div></div>
-        <div class="card"><h2 class="card-title">High 404 rate</h2><div id="high-404-ips" class="table-wrap"></div></div>
-      </div>
-      <div class="card mt-6"><h2 class="card-title">Suspicious paths</h2><div id="suspicious-paths" class="table-wrap"></div></div>
-      <div class="card mt-6"><h2 class="card-title">Flood / scan indicators</h2><div id="flood-labels" class="table-wrap"></div></div>
-    </section>
+      <!-- Requests -->
+      <section id="view-requests" class="view">
+        <div class="vstack">
+          <div class="page-header">
+            <div class="page-header-title">Request explorer</div>
+            <div class="page-header-desc">Query the proxied request stream. Select any row to open the request record.</div>
+          </div>
+          <div class="panel">
+            <div class="panel-header"><span class="panel-title">Filters</span><span class="panel-subtitle">Narrow the stream, then apply</span></div>
+            <div class="panel-body">
+              <div class="filter-grid">
+                <label class="filter-label"><span>IP</span><input name="ip" class="filter-input" placeholder="1.2.3.4"></label>
+                <label class="filter-label"><span>Host</span><input name="host" class="filter-input" placeholder="example.com"></label>
+                <label class="filter-label"><span>Method</span><input name="method" class="filter-input" placeholder="GET"></label>
+                <label class="filter-label"><span>Path prefix</span><input name="path" class="filter-input" placeholder="/api"></label>
+                <label class="filter-label"><span>Status</span><input name="status" class="filter-input" placeholder="404"></label>
+                <label class="filter-label"><span>Status class</span>
+                  <select name="status_class" class="filter-input">
+                    <option value="">Any</option>
+                    <option value="2xx">2xx</option>
+                    <option value="3xx">3xx</option>
+                    <option value="4xx">4xx</option>
+                    <option value="5xx">5xx</option>
+                  </select>
+                </label>
+                <label class="filter-label"><span>Search</span><input name="search" class="filter-input" placeholder="term"></label>
+                <label class="filter-check">
+                  <input type="checkbox" name="suspicious">
+                  <span>Suspicious only</span>
+                </label>
+              </div>
+              <div class="flex-actions">
+                <button id="request-search-btn" class="btn-primary">Apply filters</button>
+                <button id="request-clear-btn" class="btn-ghost">Clear</button>
+              </div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <span class="panel-title">Results</span>
+                <span class="panel-subtitle" id="request-summary">—</span>
+              </div>
+              <div style="display:flex;gap:0.5rem">
+                <button id="request-prev" class="btn-ghost" disabled>Prev</button>
+                <button id="request-next" class="btn-ghost" disabled>Next</button>
+              </div>
+            </div>
+            <div class="panel-body"><div id="requests-table"></div></div>
+          </div>
+        </div>
+      </section>
 
-    <section id="view-crowdsec" class="view hidden">
-      <div class="grid md:grid-cols-4 gap-3 mb-6" id="cs-kpis"></div>
-      <div class="card mb-6"><h2 class="card-title">Acquisition & parsing</h2><div id="cs-acquisition" class="text-sm text-slate-300"></div></div>
-      <div class="card mb-6"><h2 class="card-title">Active bouncers</h2><div id="cs-bouncers" class="table-wrap"></div></div>
-      <div class="card mb-6"><h2 class="card-title">Active decisions</h2><p class="text-xs text-slate-400 mb-3" id="enforcement-note"></p><div id="active-decisions" class="table-wrap"></div></div>
-      <div class="card"><h2 class="card-title">Recent decisions</h2><div id="all-decisions" class="table-wrap"></div></div>
-    </section>
+      <!-- Clients -->
+      <section id="view-clients" class="view">
+        <div class="page-header" style="margin-bottom:1.5rem">
+          <div class="page-header-title">Client inventory</div>
+          <div class="page-header-desc">Every source IP observed at the edge, scored by volume, error ratio and scan behaviour.</div>
+        </div>
+        <div class="grid2 grid-18-1">
+          <div class="panel">
+            <div class="panel-header"><span class="panel-title">Client IPs</span><span class="panel-subtitle" id="clients-subtitle">—</span></div>
+            <div class="panel-body"><div id="clients-table"></div></div>
+          </div>
+          <div class="panel">
+            <div class="panel-header"><span class="panel-title">IP detail</span><span class="panel-subtitle" id="client-detail-ip">Select a client</span></div>
+            <div class="panel-body" id="client-detail-panel"><div style="display:flex;align-items:center;justify-content:center;height:8rem;font-size:0.875rem;color:var(--muted-fg)">Pick an IP from the table.</div></div>
+          </div>
+        </div>
+      </section>
 
-    <div id="loading" class="hidden fixed inset-0 bg-slate-950/70 flex items-center justify-center z-20">
-      <div class="animate-pulse text-slate-300">Loading…</div>
-    </div>
-    <div id="empty-state" class="hidden card text-center py-12 text-slate-400">
-      <p class="text-lg mb-2">No traffic data yet</p>
-      <p class="text-sm">Ensure Traefik logs are mounted read-only at <code class="text-emerald-400">/logs</code>.</p>
-    </div>
-    <div id="error-state" class="hidden card border-red-900/50 bg-red-950/20 text-red-200 p-4"></div>
-  </main>
+      <!-- Suspicious -->
+      <section id="view-suspicious" class="view">
+        <div class="vstack">
+          <div class="page-header">
+            <div class="page-header-title">Threat signals</div>
+            <div class="page-header-desc">Rate anomalies, scanner behaviour and probed sensitive endpoints.</div>
+          </div>
+          <div class="grid2">
+            <div class="panel">
+              <div class="panel-header"><span class="panel-title">High request rate</span><span class="panel-subtitle">Peak requests per minute</span></div>
+              <div class="panel-body"><div id="high-rate-ips"></div></div>
+            </div>
+            <div class="panel">
+              <div class="panel-header"><span class="panel-title">High 404 rate</span><span class="panel-subtitle">Likely path scanning</span></div>
+              <div class="panel-body"><div id="high-404-ips"></div></div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-header"><span class="panel-title">Suspicious paths</span><span class="panel-subtitle">Sensitive endpoints probed</span></div>
+            <div class="panel-body"><div id="suspicious-paths"></div></div>
+          </div>
+          <div class="panel">
+            <div class="panel-header"><span class="panel-title">Flood / scan indicators</span></div>
+            <div class="panel-body"><div id="flood-labels"></div></div>
+          </div>
+        </div>
+      </section>
 
-  <div id="modal-backdrop" class="modal-backdrop hidden">
-    <div class="modal card" role="dialog" aria-modal="true">
-      <div class="flex justify-between items-start gap-4 mb-3">
-        <h3 class="text-base font-semibold" id="modal-title">Details</h3>
-        <button type="button" id="modal-close" class="btn btn-muted">Close</button>
-      </div>
-      <div id="modal-body" class="text-sm text-slate-300"></div>
-    </div>
+      <!-- CrowdSec -->
+      <section id="view-crowdsec" class="view">
+        <div class="vstack">
+          <div class="page-header">
+            <div class="page-header-title">CrowdSec enforcement</div>
+            <div class="page-header-desc">Acquisition health, parser throughput, registered bouncers and every decision in force.</div>
+          </div>
+          <div class="stat-grid stat-grid-4" id="cs-kpis"></div>
+          <div class="panel">
+            <div class="panel-header"><span class="panel-title">Acquisition &amp; parsing</span></div>
+            <div class="panel-body" id="cs-acquisition"></div>
+          </div>
+          <div class="panel">
+            <div class="panel-header"><span class="panel-title">Active bouncers</span></div>
+            <div class="panel-body"><div id="cs-bouncers"></div></div>
+          </div>
+          <div class="panel">
+            <div class="panel-header"><span class="panel-title">Active decisions</span></div>
+            <div class="panel-body">
+              <div id="enforcement-note" class="enforcement-note" style="display:none"></div>
+              <div id="active-decisions"></div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-header"><span class="panel-title">Recent decisions</span></div>
+            <div class="panel-body"><div id="all-decisions"></div></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer-bar">
+      Sentinel · local-only telemetry · <span id="footer-time">—</span>
+    </footer>
   </div>
+</div>
 
-  <script src="app.js"></script>
+<!-- Modal -->
+<div class="modal-wrap" id="modal" aria-modal="true" role="dialog">
+  <div class="modal-dim" id="modal-dim"></div>
+  <div class="modal-dialog">
+    <div class="modal-head">
+      <div class="modal-trail" id="modal-trail"></div>
+      <div class="modal-title-row">
+        <button class="modal-back-btn" id="modal-back" style="display:none" aria-label="Back">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+        </button>
+        <h3 class="modal-title" id="modal-title">Details</h3>
+        <button class="modal-close-btn" id="modal-close" aria-label="Close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="modal-body" id="modal-body"></div>
+  </div>
+</div>
+
+<script src="app.js"></script>
 </body>
 </html>
